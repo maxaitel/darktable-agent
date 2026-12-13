@@ -1,0 +1,652 @@
+#!/usr/bin/env python3
+"""Audit the public dt surface against the built darktable modules. Development only."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import subprocess
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parent.parent
+SOURCE = ROOT / ".build/source"
+GENERATED = ROOT / os.getenv("DT_BUILD", ".build/engine") / "lib/darktable/plugins"
+# Allow the CLI's longest render plus time to close the worker and report errors.
+RENDER_TIMEOUT = 31 * 60
+
+
+def revision(repo):
+    return subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
+
+
+def inventory():
+    """Compare records, ignoring array exemplars and containers with exposed leaves."""
+    api = SOURCE / "src/api"
+    ports = (api / "also_changed.c").read_text().split("_ports[] = {")[1].split("};")[0]
+    registry = (api / "server.c").read_text().split("_curve_mods[] = {")[1].split("};")[0]
+    return (set(re.findall(r'\{\s*"(\w+)"', ports)),
+            set(re.findall(r'\{\s*"(\w+)"', registry)))
+
+
+# Native records which do not correspond to single module_set values.
+# Keep these explicit so a new unreviewed field fails the next strict run.
+RECORDS = {
+    "overlay": ("dummy1 dummy2", "reserved"),
+    "liquify": ("nodes", "liquify_get, liquify_set, liquify_node"),
+    "spots": ("clone_id clone_algo", "retouch_* operation=spots"),
+    "retouch": ("rt_forms", "retouch_*"),
+    "colortransfer": ("mean var", "legacy history only, desktop offers disable"),
+    "colormapping": ("source_mean source_var target_hist target_mean target_var", "module_action, stats"),
+    "satcurvergb": ("channel", "curve_get, curve_set"),
+    "basecurve": ("basecurve basecurve_nodes basecurve_type", "curve_get, curve_set"),
+    "colorzones": ("curve curve_num_nodes curve_type", "curve_get, curve_set"),
+    "rgbcurve": ("curve_nodes curve_num_nodes curve_type", "curve_get, curve_set"),
+    "tonecurve": ("tonecurve tonecurve_nodes curve_num_nodes tonecurve_type", "curve_get, curve_set"),
+    "lut3d": ("c_clut", "computed from GMIC file and lutname"),
+    "dither": ("random.range", "reserved"),
+    "borders": ("aspect_text pos_h_text pos_v_text", "unused strings, use aspect, pos_h and pos_v"),
+}
+
+
+def module_source(operation, fields, reference):
+    stem = "colorreconstruction" if operation == "colorreconstruct" else operation
+    filename = next((SOURCE / "src/iop").glob(stem + ".c*"))
+    source = filename.read_text()
+    introspection = GENERATED / ("introspection_" + filename.name)
+    native = {}
+    if introspection.exists():
+        for kind, typ, name in re.findall(
+                r'\{ DT_INTROSPECTION_TYPE_(\w+), \(char\*\)"([^"]*)", \(char\*\)"([^"]+)"',
+                introspection.read_text()):
+            if "[" not in name and not any(n.startswith(name + ".") for n in fields):
+                native[name] = typ or kind
+    callback = re.search(r"^void gui_changed\(", source, re.M)
+    out = {
+        "source": str(filename.relative_to(SOURCE)),
+        "native_only": {k: t for k, t in native.items() if k not in fields},
+        "blend_flag": "IOP_FLAGS_SUPPORTS_BLENDING" in source,
+        "gui_changed": bool(callback),
+        "picker_callback": bool(re.search(r"^void color_picker_apply\(", source, re.M)),
+    }
+    extra, route = RECORDS.get(operation, ("", ""))
+    out["record_routes"] = {k: route for k in out["native_only"] if k in extra.split()}
+    if reference:
+        ref = reference / out["source"]
+        out["reference_present"] = ref.is_file()
+        if ref.is_file():
+            version = re.search(r"DT_MODULE_INTROSPECTION\((\d+),", ref.read_text())
+            out["reference_version"] = int(version[1]) if version else None
+    return out
+
+
+def values(result):
+    return {f["name"]: f["value"] for f in result.get("fields", []) if "value" in f
+            and not f.get("read_only") and not f.get("alias_for") and f.get("available", True)}
+
+
+class Probe:
+    def __init__(self, binary, work, image):
+        self.binary = binary
+        self.renderer = None
+        self.target = "native"
+        self.work = work
+        self.env = dict(os.environ, DT_HOME=str(work / "catalog"))
+        self.photo = work / ("input" + image.suffix)
+        shutil.copyfile(image, self.photo)
+
+    def call(self, action, /, *args, img=None, allow_error=False, **params):
+        command = [self.binary]
+        if img is not None:
+            command += ["--id", str(img)]
+        command += [action, *args]
+        if params:
+            command.append("-")
+        proc = subprocess.run(command, env=self.env, text=True, capture_output=True,
+                              input=json.dumps(params), timeout=RENDER_TIMEOUT)
+        if proc.returncode:
+            if not allow_error:
+                raise RuntimeError(f"{action} failed: {proc.stderr.strip()}")
+            result = json.loads(proc.stderr)
+            if "error" not in result:
+                raise RuntimeError(proc.stderr)
+            return result
+        return json.loads(proc.stdout)
+
+    def duplicate(self):
+        return self.call("image_duplicate", virgin=True)["imgid"]
+
+    def read(self, reference):
+        ports, curves = inventory()
+        result = {}
+        for m in self.call("module_list", all=True)["modules"]:
+            op = m["operation"]
+            if m["instance"] != 0:
+                continue
+            schema = self.call("module_get", operation=op, allow_error=True)
+            names = [f["name"] for f in schema.get("fields", [])]
+            pickers = self.call("picker_list", operation=op)["controls"]
+            entry = result[op] = {
+                "label": m["label"].split(" • ")[0],
+                "category": "internal" if m["hidden"] else "legacy" if m["deprecated"] else "current",
+                "version": schema.get("version"),
+                "fields": names,
+                "actions": sorted(schema.get("actions", {})),
+                "unavailable": [f["name"] for f in schema.get("fields", []) if f.get("available") is False],
+                "derived": [f["name"] for f in schema.get("fields", []) if f.get("read_only")],
+                "aliases": [f["name"] for f in schema.get("fields", []) if f.get("alias_for")],
+                "diagnostic": schema.get("diagnostic"),
+                "applicable": schema.get("applicable"),
+                "required": schema.get("required"),
+                "pickers": [c["name"] for c in pickers],
+                "presets": len(self.call("preset_list", operation=op)["presets"]),
+                "blend": "error" not in self.call("blend_get", operation=op, allow_error=True),
+                "gui_changed_port": op in ports,
+                **module_source(op, names, reference),
+            }
+            if "error" in schema:
+                entry["read_error"] = schema["error"]
+            if op in curves or op == "satcurvergb":
+                channels = self.call("curve_get", operation=op)["curves"]
+                entry["curves"] = [c["channel"] for c in channels]
+        return result
+
+    def exercise_fields(self, modules):
+        # Retries isolate an invalid default in an otherwise atomic write.
+        copies = {}
+        for op, m in modules.items():
+            if m["category"] == "internal" or not m["fields"]:
+                continue
+            n = self.duplicate()
+            original = values(self.call("module_get", img=n, operation=op, raw=True))
+            m["write_count"] = len(original)
+            result = self.call("module_set", img=n, operation=op, values=original, allow_error=True)
+            rejected = {}
+            if "error" in result:
+                for k, v in original.items():
+                    single = self.call("module_set", img=n, operation=op, values={k: v}, allow_error=True)
+                    if "error" in single:
+                        rejected[k] = single["error"]
+                if not rejected:
+                    m["batch_error"] = result["error"]
+            m["rejected"] = rejected
+            copies[op] = (n, original)
+        self.call("stop")
+        for op, (n, original) in copies.items():
+            m = modules[op]
+            actual = self.call("module_get", img=n, operation=op, raw=True)
+            loaded = values(actual)
+            m["changed_on_reload"] = [k for k, v in original.items()
+                                      if k not in m["rejected"] and v != loaded.get(k)]
+            m["enabled_on_reload"] = actual["enabled"]
+
+    def exercise_pickers(self, modules):
+        # Retry only documented mode prerequisites. Success alone need not mean
+        # a changed setting, so compare the full serialized parameter records.
+        for op, m in modules.items():
+            for control in m["pickers"]:
+                n = self.duplicate()
+                params = {"operation": op, "img": n}
+                before = self.call("module_get", raw=True, **params)
+                gate = {}
+                if op == "colorharmonizer" and control.startswith("custom hue "):
+                    gate = {"rule": "DT_COLORHARMONIZER_CUSTOM", "num_custom_nodes": 4}
+                if op == "filmicrgb" and control == "middle gray luminance":
+                    gate = {"custom_grey": True}
+                record = {}
+                for attempt in range(2):
+                    r = self.call("picker_apply", control=control, allow_error=True, **params,
+                                  box={"left": .35, "right": .65, "top": .35, "bottom": .65})
+                    if not gate or attempt or "error" not in r:
+                        break
+                    record["requires"] = gate
+                    self.call("module_set", values=gate, **params)
+                    before = self.call("module_get", raw=True, **params)
+                after = self.call("module_get", raw=True, **params)
+                record["changed"] = before["params_hex"] != after["params_hex"]
+                record["state"] = r.get("state", "error")
+                if "error" in r:
+                    record["error"] = r["error"]
+                m.setdefault("picker_tests", {})[control] = record
+
+    def preview(self, n, name, size=480):
+        path = self.work / (name + ".jpg")
+        self.call("preview", str(path), img=n, width=size, height=size, quality=95)
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def placement_check(self):
+        # A change in readback alone need not imply a changed edit. Write a
+        # no-op absolute position and a one-pixel relative change, then reload.
+        n = self.duplicate()
+        kw = {"operation": "exposure", "img": n}
+        circle = {"type": "circle", "x": .4, "y": .6, "r": .1}
+        path = {"type": "path", "points": [[.4, .6], [.5, .7], [.3, .7]], "border": .02}
+        a = self.call("mask_add", shape=circle, **kw)["formid"]
+        b = self.call("mask_add", shape=path, **kw)["formid"]
+        height = self.call("geometry_get", img=n)["height"]
+
+        def positions():
+            shapes = {s["formid"]: s for s in self.call("mask_list", **kw)["shapes"]}
+            return shapes[a]["y"], shapes[b]["points"][0]["corner"][1]
+
+        y1, y2 = positions()
+        self.preview(n, "placement-edit", 480)
+        self.call("mask_set", formid=a, shape={"x": .4, "y": .6}, **kw)
+        self.call("mask_node", formid=b, index=0, dy=-1, **kw)
+        self.call("stop")
+        new1, new2 = positions()
+        return {"same_center_dy": round((new1 - y1) * height, 3),
+                "one_pixel_up_dy": round((new2 - y2) * height, 3)}
+
+    def render_checks(self):
+        """Check common failure cases independently of successful parameter writes."""
+        n = self.duplicate()
+        exp = {"operation": "exposure", "img": n}
+        circle = {"type": "circle", "x": .4, "y": .6, "r": .1}
+        self.call("mask_add", shape=circle, **exp)
+        def pos():
+            return self.call("mask_list", **exp)["shapes"][0]
+        g = self.call("geometry_get", img=n)
+        start = pos()
+        drift = {}
+        for size in (480, 1200):
+            self.preview(n, f"placement{size}", size)
+            end = pos()
+            drift[size] = [round((end[k] - start[k]) * g[dim], 3)
+                           for k, dim in (("x", "width"), ("y", "height"))]
+        self.call("module_set", values={"exposure": 1.7}, **exp)
+        blends = []
+        for i, patch in enumerate([{"opacity": 0}, {"opacity": 100}, {"blur_radius": 88},
+                                   {"blur_radius": 0}, {"parametric": {"g_in": {"range": [99, 99, 100, 100]}}}]):
+            self.call("blend_set", values=patch, **exp)
+            blends.append(self.preview(n, f"blend{i}"))
+        sample = self.call("sample", img=n, points=[[.4, .6]], width=480, height=480,
+                           blend_of={"operation": "exposure"})
+        lens = self.duplicate()
+        scales = []
+        for i, patch in enumerate([{"scale": 1.1}, {"scale": 1.8}, {"scale": 1.8, "has_been_set": True}]):
+            self.call("module_set", img=lens, operation="lens", values=patch)
+            scales.append(self.preview(lens, f"lens{i}"))
+        return {
+            "mask_drift_full_pixels": drift,
+            "placement_after_reload_full_pixels": self.placement_check(),
+            "blend_sample_keys": list(sample["points"][0]["blend"]),
+            "opacity_changes_preview": blends[0] != blends[1],
+            "blur_changes_preview": blends[1] != blends[2],
+            "reset_blur_restores_preview": blends[1] == blends[3],
+            "parametric_changes_preview": blends[3] != blends[4],
+            "lens_scale_changes_preview": scales[0] != scales[1],
+            "lens_has_been_set_changes_preview": scales[1] != scales[2],
+        }
+
+    def example_edits(self, modules):
+        # A changed preview can be caused by enabling a module. It is evidence
+        # of a working route, not a test of every parameter or GUI equivalence.
+        cases = json.loads((ROOT / "tests/darkroom-edits.json").read_text())
+        control = self.duplicate()
+        reference = self.preview(control, "control", 640)
+        if self.preview(self.duplicate(), "control2", 640) != reference:
+            raise RuntimeError("unedited copies differ, cannot compare encoded previews")
+        overlay = self.call("open", str(self.work / "control.jpg"))["imgid"]
+        self.call("open", str(self.photo))
+        # Supply real resources for data-dependent modules, all generated
+        # inside the scratch catalog or provided by --film-pack.
+        control_mask = self.work / "feather.png"
+        ref = self.duplicate()
+        self.call("module_set", img=ref, operation="exposure", values={"exposure": -1.6})
+        self.call("mask_add", img=ref, operation="exposure",
+                  shape=dict(type="circle", x=.45, y=.5, r=.14, border=.1))
+        self.call("mask_render", img=ref, operation="exposure", path=str(control_mask), width=640, height=640)
+        lut = self.work / "inverse.cube"
+        lut.write_text("LUT_3D_SIZE 2\n" + "".join(
+            f"{1-i%2} {1-i//2%2} {1-i//4}\n" for i in range(8)))
+        missing = {op for op, m in modules.items() if m["category"] != "internal"} - cases.keys()
+        if missing:
+            raise RuntimeError(f"no example: {sorted(missing)}")
+        for op, change in cases.items():
+            photo = self.photo
+            if self.renderer and op == "overlay":
+                # darktable-cli --library reads the primary version.
+                photo = self.work / ("reference-overlay" + self.photo.suffix)
+                shutil.copyfile(self.photo, photo)
+                n = self.call("open", str(photo))["imgid"]
+                self.call("open", str(self.photo))
+            else:
+                n = self.duplicate()
+            action = change.pop("action", "module_set")
+            if op == "overlay":
+                change["imgid"] = overlay
+            elif op == "lut3d":
+                change["filepath"] = str(lut)
+            elif op == "rasterfile":
+                change["path"] = str(control_mask)
+            elif op == "colormapping":
+                change["options"] = {"source": ref}
+            elif op == "liquify":
+                frame = self.call("geometry_get", img=n)
+                for node in change["nodes"]:
+                    for key in ("center", "radius", "strength"):
+                        x, y = node[key]
+                        node[key] = [x * frame["width"], y * frame["height"]]
+            elif op == "spektrafilm" and not self.call("asset_list", operation=op, img=n)["loaded"]:
+                modules[op]["skip_reason"] = "needs --film-pack"
+                continue
+            if action == "module_action":
+                change["action"] = change.pop("verb")
+            if action == "module_set":
+                change = {"values": change}
+            if action in {"module_set", "curve_set", "preset_apply", "mask_import", "module_action",
+                          "module_enable", "retouch_add"}:
+                change["operation"] = op
+            if op == "colortransfer":
+                # The deprecated GUI offers only a switch to turn an old instance off.
+                self.call("module_enable", img=n, operation=op, enabled=True)
+            self.call(action, img=n, **change)
+            if op == "colortransfer":
+                modules[op]["disabled"] = self.call("module_get", img=n, operation=op)["enabled"] is False
+            if op == "rasterfile":
+                # This operation only supplies a mask. Compare the consumer
+                # against the same exposure without the raster.
+                self.call("module_set", img=n, operation="exposure", values={"exposure": 1.3})
+                unmasked = self.preview(n, "no-raster", 640)
+                self.call("mask_add", img=n, operation="exposure",
+                          shape={"type": "raster", "raster_source": {"operation": op}})
+                modules[op]["raster_changes_consumer"] = self.preview(n, "consumer", 640) != unmasked
+            modules[op]["preview_changed"] = self.preview(n, op, 640) != reference
+            if op == "colorout":
+                # Preview always targets sRGB. Check the export's embedded ICC.
+                profiles = []
+                for img in (control, n):
+                    out = self.work / f"output-{img}.jpg"
+                    self.call("export", str(out), img=img, max_width=640, max_height=640)
+                    data = out.read_bytes()
+                    marker = data.index(b"ICC_PROFILE\x00")
+                    length = int.from_bytes(data[marker-2:marker], "big")
+                    profiles.append(data[marker+14:marker+length-2])
+                modules[op]["export_icc_changed"] = profiles[0] != profiles[1]
+
+            if self.renderer:
+                modules[op]["comparison"] = self.independent_render(op, n, photo)
+            if modules[op]["blend"]:
+                modules[op]["coverage"] = self.blend_coverage(op, n)
+
+    def blend_coverage(self, op, n):
+        """Exercise the module after comparing the example with the reference."""
+        args = dict(operation=op, img=n)
+        settings = self.call("blend_get", **args, options=True)
+        circle = dict(type="circle", x=.47, y=.54, r=.09, border=.02)
+        drawn = "circle" in settings["shape_types"]
+        if drawn != (op not in ("spots", "retouch")) or settings["pixel_masks"] != drawn:
+            raise RuntimeError(f"{op} returned unexpected mask types")
+        self.call("blend_set", **args, values=dict(opacity=57))
+        view = dict(width=410, height=410)
+        shape = circle
+        if not drawn:
+            # Spots and retouch reserve their drawn shapes for corrections.
+            self.call("mask_add", operation="highlights", img=n, shape=circle)
+            shape = dict(type="raster", raster_source=dict(operation="highlights"))
+        form = self.call("mask_add", **args, shape=shape)
+        plane = self.call("mask_render", **args, **view)
+        keys = ("alpha", "alpha_min", "alpha_max", "centroid_pixels", "full_width", "full_height")
+        result = {key: plane[key] for key in keys}
+        if not drawn:
+            # Legacy spots clones the incoming raster as well as the image.
+            # Check the isolated member against that transformed source.
+            source = self.call("mask_render", operation="highlights", img=n, **view)
+            isolated = self.call("mask_render", **args, formid=form["formid"], **view)
+            if any(isolated[key] != source[key] for key in keys):
+                raise RuntimeError(f"isolating {op} changed the incoming raster")
+            result["source_centroid"] = source["centroid_pixels"]
+            result["source_alpha"] = source["alpha"]
+        return result
+
+    def independent_render(self, op, n, photo):
+        """Compare decoded pixels from two processes with separate caches."""
+        import sqlite3
+        from PIL import Image, ImageChops
+
+        folder = self.work / "reference"
+        folder.mkdir(exist_ok=True)
+        catalog = self.work / "catalog"
+        expected, actual = folder / f"agent-{op}.png", folder / f"reference-{op}.png"
+        self.call("export", str(expected), img=n, bpp=8, max_width=640, max_height=640, high_quality=True)
+        sidecar = folder / f"{op}.xmp"
+        result = self.call("xmp_export", img=n, path=str(sidecar), target=self.target, allow_error=True)
+        if "error" in result:
+            return {"error": result["error"]}
+        data = Path(str(photo) + ".dtdata")
+        if "data" in result:
+            shutil.copyfile(result["data"], data)
+        if op == "overlay":
+            # A standalone XMP cannot supply the second photo's catalog entry.
+            # Read a consistent backup of the disposable database with its
+            # existing ids. Never open the agent's live catalog in another app.
+            db = folder / "copy.db"
+            src = sqlite3.connect(f"file:{catalog}/config/library.db?mode=ro", uri=True)
+            dst = sqlite3.connect(db)
+            try:
+                src.backup(dst)
+            finally:
+                src.close()
+                dst.close()
+            history = ["--library", str(db)]
+        else:
+            history = [str(sidecar)]
+        command = [self.renderer, photo.resolve(), *history, actual, "--width", "640", "--height", "640",
+                   "--hq", "1", "--core", "--configdir", folder / "config", "--cachedir", folder / "cache",
+                   "--disable-opencl", "--conf", "write_sidecar_files=never",
+                   "--conf", "plugins/imageio/format/png/bpp=8",
+                   "--conf", "plugins/darkroom/lut3d/def_path=" + str(catalog / "config/luts")]
+        env = dict(os.environ, XDG_CONFIG_HOME=str(folder), XDG_DATA_HOME=str(catalog / "data"),
+                   XDG_CACHE_HOME=str(folder / "cache"))
+        env.pop("DT_AGENT_DATA_DIR", None)
+        try:
+            run = subprocess.run(command, env=env, capture_output=True, text=True, timeout=RENDER_TIMEOUT)
+        finally:
+            data.unlink(missing_ok=True)
+        if run.returncode or not actual.is_file():
+            return {"error": (run.stdout + run.stderr)[-1000:]}
+        with Image.open(expected) as a, Image.open(actual) as b:
+            if a.size != b.size:
+                return {"error": f"size mismatch {a.size} and {b.size}"}
+            diff = ImageChops.difference(a.convert("RGB"), b.convert("RGB"))
+            hist = diff.histogram()
+            return {
+                "input": "catalog" if op == "overlay" else "xmp",
+                "size": list(a.size),
+                "max_channel_error": max(span[1] for span in diff.getextrema()),
+                "mean_channel_error": sum((i % 256) * count for i, count in enumerate(hist)) / sum(hist),
+            }
+
+    def mask_checks(self):
+        n = self.duplicate()
+        kw = {"img": n, "operation": "exposure"}
+        a = {"type": "circle", "x": .5, "y": .5, "r": .1}
+        b = {"type": "ellipse", "x": .5, "y": .5, "ra": .12, "rb": .05,
+             "proportional": True, "combine": "product"}
+        self.call("mask_add", shape={"type": "group", "members": [a, b]}, **kw)
+        group = self.call("mask_list", **kw)["shapes"][0]
+        child = group["members"][0]["formid"]
+        self.call("mask_set", formid=child, shape={"x": .4, "y": .5}, **kw)
+        moved = self.call("mask_list", **kw)["shapes"][0]["members"][0]
+        invalid = self.call("mask_set", formid=child, shape={"name": "oops", "active": False},
+                            allow_error=True, **kw)
+        self.call("mask_set", formid=child, name="renamed", active=False, **kw)
+        edited = self.call("mask_list", **kw)["shapes"][0]["members"][0]
+        remove = self.call("mask_remove", formid=child, allow_error=True, **kw)
+        rt = self.call("retouch_add", img=n, spots=[
+            {"algorithm": "heal", "x": .5, "y": .4, "sx": .65, "sy": .4, "r": .02}])
+        self.call("retouch_set", img=n, formid=rt["formids"][0], opacity=.23)
+        spot = self.call("retouch_list", img=n)["spots"][0]
+        instance = self.call("module_add", img=n, operation="retouch")["instance"]
+        return {
+            "combine_readback": group["members"][1]["combine"],
+            "nested_move": abs(moved["x"] - .4) < .00001,
+            "reject_unknown_geometry": "error" in invalid,
+            "nested_rename": edited["name"] == "renamed",
+            "nested_disable": not edited["active"],
+            "nested_remove": "error" not in remove,
+            "set_blend_colorspace": "error" not in self.call(
+                "blend_set", values={"colorspace": "RGB (display)"}, allow_error=True, **kw),
+            "set_mask_lock": "error" not in self.call(
+                "blend_set", values={"mask_lock": True}, allow_error=True, **kw),
+            "retouch_opacity": abs(spot["opacity"] - .23) < .00001,
+            "second_retouch_list": "error" not in self.call(
+                "retouch_list", img=n, instance=instance, allow_error=True),
+        }
+
+
+def failures(report):
+    """Fail strict runs on missing routes, no-ops or unstable results."""
+    if report.get("desktop_only"):
+        yield f"missing desktop modules {report['desktop_only']}"
+    modules = report["modules"]
+    if not modules:
+        yield "empty module inventory"
+    for op, m in modules.items():
+        for key in ("read_error", "batch_error", "rejected", "changed_on_reload"):
+            if m.get(key):
+                yield f"{op} {key} {m[key]}"
+        unreviewed = m["native_only"].keys() - m["record_routes"].keys()
+        if unreviewed:
+            yield f"{op} unreviewed storage {sorted(unreviewed)}"
+        if m["blend"] != m["blend_flag"]:
+            yield f"{op} native blend flag and blend_get disagree"
+        if m["picker_callback"] and not m["pickers"]:
+            yield f"{op} has an unexposed color picker"
+        for control in m["pickers"]:
+            test = m.get("picker_tests", {}).get(control, {})
+            if test.get("state") != "done":
+                yield f"{op} picker {control!r} {test.get('error', 'not exercised')}"
+        if m["category"] == "internal":
+            continue
+        if m["blend"]:
+            # Native resampling of RAW planes can slightly overshoot the
+            # original plateau. Test the bounded selection and its location.
+            plane = m.get("coverage", {})
+            if not (0.002 < plane.get("alpha", 0) < .08 and .56 < plane.get("alpha_max", 0) < .61
+                    and plane.get("alpha_min") == 0 and plane.get("centroid_pixels")):
+                yield f"{op} missing or unexpected blend coverage {plane}"
+            elif "source_centroid" in plane:
+                delta = max(abs(a-b) for a, b in zip(plane["centroid_pixels"], plane["source_centroid"]))
+                if delta > .01 or abs(plane["alpha"] - .57 * plane["source_alpha"]) > 1e-6:
+                    yield f"{op} raster and consumer disagree {plane}"
+            else:
+                x, y = plane["centroid_pixels"]
+                # Liquify also warps the mask. Its center may move within the warped region.
+                tolerance = .08 if op == "liquify" else .004
+                if abs(x/plane["full_width"] - .47) > tolerance or abs(y/plane["full_height"] - .54) > tolerance:
+                    yield f"{op} misplaced mask {plane}"
+        expected = set(m["fields"]).difference(m["aliases"], m["derived"], m["unavailable"])
+        if m.get("write_count", 0) != len(expected):
+            yield f"{op} exercised {m.get('write_count', 0)} of {len(expected)} writable fields"
+        if op == "colortransfer":
+            if not m.get("disabled") or m.get("preview_changed"):
+                yield "disabling legacy color transfer did not restore the control"
+        elif op == "colorout":
+            if not m.get("export_icc_changed"):
+                yield "output profile unchanged in export"
+        elif not m.get("preview_changed"):
+            yield f"{op} {m.get('skip_reason', 'unchanged example preview')}"
+        if "renderer" in report:
+            comparison = m.get("comparison", {})
+            if "error" in comparison or comparison.get("max_channel_error", 256) > 1:
+                yield f"{op} independent render {comparison}"
+        if op == "rasterfile" and not m.get("raster_changes_consumer"):
+            yield "raster mask did not change its dependent module"
+    for key, result in report["masks"].items():
+        if result != ("product" if key == "combine_readback" else True):
+            yield f"failed mask check {key}"
+    r = report["render"]
+    for size, delta in r["mask_drift_full_pixels"].items():
+        if delta != [0, 0]:
+            yield f"mask drift after {size}px {delta}"
+    loc = r["placement_after_reload_full_pixels"]
+    if abs(loc["same_center_dy"]) > .01 or abs(loc["one_pixel_up_dy"] + 1) > .01:
+        yield f"incorrect placement after restart {loc}"
+    if not {"in", "out", "alpha", "alpha_min", "alpha_max"} <= set(r["blend_sample_keys"]):
+        yield "blend sample does not include signal and mask coverage"
+    for key in ("opacity_changes_preview", "blur_changes_preview", "reset_blur_restores_preview",
+                "parametric_changes_preview", "lens_scale_changes_preview"):
+        if not r[key]:
+            yield f"failed preview check {key}"
+    if r["lens_has_been_set_changes_preview"]:
+        yield "manual lens scale required an extra flag"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("photo", type=Path, help="a test RAW, copied into a disposable workspace")
+    parser.add_argument("--bin", type=Path, default=ROOT / "dt", help="agent CLI to test")
+    parser.add_argument("--reference", type=Path, help="optional upstream Git checkout to compare")
+    parser.add_argument("--plugins", type=Path, help="optional desktop processing plugin directory")
+    parser.add_argument("--exercise", action="store_true", help="exercise writes, pickers, masks and renders")
+    parser.add_argument("--changes", action="store_true", help="change each writable field separately and check after restart (full build, --film-pack)")
+    parser.add_argument("--examples", action="store_true", help="render the reference Bayer RAW edit cases")
+    parser.add_argument("--film-pack", type=Path, help="copy this local Spektrafilm data directory into the temporary catalog")
+    parser.add_argument("--verify", action="store_true", help="run --exercise and --examples and fail on gaps. Supply --film-pack for full coverage")
+    parser.add_argument("--renderer", type=Path, help="also render examples with this darktable-cli (requires Pillow)")
+    parser.add_argument("--target", choices=["native", "5.6"], default="native", help="XMP target for --renderer")
+    args = parser.parse_args()
+    if args.changes and not args.film_pack:
+        parser.error("--changes needs a local --film-pack")
+    if args.renderer:
+        args.examples = True
+        if not args.renderer.is_file():
+            parser.error("supply a darktable-cli binary for --renderer")
+        try:
+            import PIL
+        except ImportError:
+            parser.error("the optional --renderer comparison needs Pillow in this Python environment")
+    if args.verify:
+        args.exercise = args.examples = True
+    if not GENERATED.is_dir():
+        parser.error("build the pinned sources with make engine build first")
+    report = {"source_revision": revision(SOURCE)}
+    if args.reference:
+        report["reference_revision"] = revision(args.reference)
+    with tempfile.TemporaryDirectory(prefix="dt-audit-", dir="/tmp") as folder:
+        p = Probe(args.bin.resolve(), Path(folder), args.photo)
+        if args.renderer:
+            p.renderer, p.target = args.renderer.resolve(), args.target
+            report["renderer"] = {"target": args.target, "max_channel_error_allowed": 1}
+        if args.film_pack:
+            shutil.copytree(args.film_pack, p.work / "catalog/data/darktable/spektrafilm")
+        try:
+            p.call("open", str(p.photo))
+            modules = report["modules"] = p.read(args.reference)
+            if args.plugins:
+                desktop = {f.stem[3:] for f in args.plugins.glob("lib*")
+                           if f.suffix in {".so", ".dylib", ".dll"}}
+                if "exposure" not in desktop:
+                    parser.error("--plugins must point to the folder containing libexposure")
+                report["desktop_only"] = sorted(desktop - modules.keys())
+                report["agent_only"] = sorted(modules.keys() - desktop)
+            if args.changes:
+                check = runpy.run_path(str(ROOT / "tests/field_values.py"))["check"]
+                report["failures"] = check(p, modules)
+                p.call("open", str(p.photo))
+            if args.exercise:
+                p.exercise_fields(modules)
+                p.exercise_pickers(modules)
+                report["masks"] = p.mask_checks()
+                report["render"] = p.render_checks()
+            if args.examples:
+                p.example_edits(modules)
+        finally:
+            p.call("stop")
+        if list(p.work.glob("input*")) != [p.photo] or p.photo.read_bytes() != args.photo.read_bytes():
+            raise RuntimeError("test image bytes changed or a sidecar was created")
+    if args.verify:
+        report.setdefault("failures", []).extend(failures(report))
+    print(json.dumps(report, indent=2, ensure_ascii=False))
+    if report.get("failures"):
+        raise SystemExit("\n".join(report["failures"]))
+
+
+if __name__ == "__main__":
+    main()

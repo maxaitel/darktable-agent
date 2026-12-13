@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# On macOS darktable also reads share/lensfun next to its runtime data.
+# Reuse newer local calibration XML, without opening or depending on the app.
+set -euo pipefail
+[[ "$(uname)" == Darwin ]] || exit 0
+share="${1:?path to private engine share directory}"
+dest="$share/lensfun"
+if [[ -e "$dest" || -L "$dest" ]]; then
+  [[ ! -L "$dest" && -f "$dest/.dt-calibrations" ]] || {
+    echo "Leaving existing Lensfun data in $dest" >&2
+    exit 0
+  }
+fi
+timestamp() {
+  local value=0
+  if [[ -f "$1/timestamp.txt" ]]; then value="$(cat "$1/timestamp.txt")"; fi
+  [[ "$value" =~ ^[0-9]{1,12}$ ]] || value=0
+  printf '%s' "$value"
+}
+source_dir="${DT_LENSFUN_DIR:-}"
+if [[ -z "$source_dir" ]]; then
+  newest="$(timestamp "$(brew --prefix)/share/lensfun/version_1")"
+  for dir in "$HOME"/Applications/darktable.app /Applications/darktable.app; do
+    path="$dir/Contents/Resources/share/lensfun/version_1"
+    version="$(timestamp "$path")"
+    if [[ "$version" -gt "$newest" ]]; then
+      source_dir="$path"
+      newest="$version"
+    fi
+  done
+fi
+if [[ -z "$source_dir" || "$source_dir" == system ]]; then
+  if [[ -d "$dest" ]]; then rm -rf "$dest"; fi
+  exit 0
+fi
+if [[ -d "$source_dir/version_1" ]]; then source_dir="$source_dir/version_1"; fi
+shopt -s nullglob
+xml=("$source_dir"/*.xml)
+(( ${#xml[@]} )) || { echo "No Lensfun calibration XML in $source_dir" >&2; exit 1; }
+stage="$(mktemp -d "$share/.dt-lens.XXXXXXXX")"
+trap 'rm -rf "$stage"' EXIT
+mkdir "$stage/version_1"
+cp "${xml[@]}" "$stage/version_1/"
+if [[ -f "$source_dir/timestamp.txt" ]]; then cp "$source_dir/timestamp.txt" "$stage/version_1/"; fi
+touch "$stage/.dt-calibrations"
+if [[ -d "$dest" ]]; then rm -rf "$dest"; fi
+mv "$stage" "$dest"
+echo "Included local Lensfun calibrations from $source_dir"

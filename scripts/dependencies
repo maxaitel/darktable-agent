@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# On Linux use the distribution's development packages. No automatic sudo.
+if [[ "$(uname)" != Darwin ]]; then exit 0; fi
+command -v brew >/dev/null || { echo "Install Homebrew and Xcode command line tools first." >&2; exit 1; }
+prefix="$(brew --prefix)"
+missing=()
+formulae=(go cmake ninja pkgconf gettext intltool gtk+3 gtk-mac-integration libomp \
+  json-glib little-cms2 exiv2 lensfun curl libarchive pugixml potrace librsvg \
+  jpeg-turbo libpng libtiff webp)
+[[ "${DT_AI:-${DT_FULL:-0}}" == 1 ]] && formulae+=(onnxruntime)
+[[ "${DT_GMIC:-${DT_FULL:-0}}" == 1 ]] && formulae+=(gmic)
+[[ "${DT_CODECS:-${DT_FULL:-0}}" == 1 ]] && formulae+=(libavif openjpeg libheif jpeg-xl openexr)
+for formula in "${formulae[@]}"; do
+  [[ -d "$prefix/opt/$formula" ]] || missing+=("$formula")
+done
+if (( ${#missing[@]} )); then
+  HOMEBREW_NO_INSTALL_CLEANUP=1 brew install "${missing[@]}"
+fi

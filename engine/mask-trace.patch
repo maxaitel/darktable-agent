@@ -1,0 +1,262 @@
+--- a/src/api/server.c
++++ b/src/api/server.c
+@@ -310,6 +310,7 @@
+ #include "libs/colorpicker.h"
+ #include "libs/lib.h"
+ #include "api/compat.h"
++#include <png.h>
+ #ifdef HAVE_AI
+ #include "common/ai/segmentation.h"
+ #include "common/ai/restore.h"
+@@ -320,7 +321,6 @@
+ #include "ai/backend.h"
+ #include "common/interpolation.h"
+ #include "common/matrices.h"
+-#include <png.h>
+ #include <tiffio.h>
+ #endif
+ #include "control/signal.h"
+@@ -8675,12 +8675,48 @@
+ }
+ #endif
+ 
+-static gboolean _mask_ai(JsonObject *params, JsonBuilder *b, gchar **err)
+-{
+-#ifndef HAVE_AI
+-  *err = _ERR(API_E_UNAVAILABLE, NULL, "this darktable was built without AI (USE_AI)");
+-  return FALSE;
+-#else
++// Use a full-frame mask from a local tool instead of running a model in
++// darktable. Share the native path fitting, hole grouping and history below.
++static float *_read_trace_png(const char *path, _session_t *s, int *w, int *h, gchar **err)
++{
++  png_image im = { .version = PNG_IMAGE_VERSION };
++  if(!path || !g_file_test(path, G_FILE_TEST_IS_REGULAR)
++     || !png_image_begin_read_from_file(&im, path))
++  {
++    png_image_free(&im);
++    *err = _ERR(API_E_PARAMS, "path", "expected a readable PNG mask");
++    return NULL;
++  }
++  _pipe_sync(s);
++  const double iw = s->pipe.processed_width, ih = s->pipe.processed_height;
++  if(im.width > 16384 || im.height > 16384 || (uint64_t)im.width * im.height > 64000000
++     || iw <= 0 || ih <= 0 || fabs(im.width * ih - im.height * iw) > 2 * MAX(iw, ih))
++  {
++    png_image_free(&im);
++    *err = _ERR(API_E_PARAMS, "path", "mask must match the rendered aspect ratio, up to 64 MP and 16384 per side");
++    return NULL;
++  }
++  *w = im.width;
++  *h = im.height;
++  im.format = PNG_FORMAT_GA;
++  const size_t count = (size_t)*w * *h;
++  g_autofree uint8_t *ga = g_try_malloc_n(count, 2);
++  float *mask = g_try_new(float, count);
++  if(!ga || !mask || !png_image_finish_read(&im, NULL, ga, 0, NULL))
++  {
++    g_free(mask);
++    png_image_free(&im);
++    *err = _ERR(API_E_PARAMS, "path", "could not decode mask");
++    return NULL;
++  }
++  png_image_free(&im);
++  for(size_t k = 0; k < count; k++)
++    mask[k] = ga[2*k] * ga[2*k+1] / 65025.0f;
++  return mask;
++}
++
++static gboolean _mask_trace(JsonObject *params, JsonBuilder *b, gchar **err, const gboolean from_png)
++{
+   dt_iop_module_t *m = _blend_module(params, err);
+   if(!m) return FALSE;
+   if(m->flags() & IOP_FLAGS_NO_MASKS)
+@@ -8702,6 +8738,40 @@
+     _add_created(b, FALSE);
+     return TRUE;
+   }
++  const char *combine = params ? json_object_get_string_member_with_default(params, "combine", "union") : "union";
++  const int op = _combine_state(combine);
++  if(op < 0)
++  {
++    *err = _ERR(API_E_PARAMS, "combine", "combine: " API_COMBINE_NAMES);
++    return FALSE;
++  }
++  const gboolean inverted = params ? json_object_get_boolean_member_with_default(params, "inverted", FALSE) : FALSE;
++  const gint64 t0 = g_get_monotonic_time();
++
++  _session_t *gui = _cur;
++  _session_t *s = _cur;
++  gint64 t1 = t0;
++  int mw = 0, mh = 0;
++  float *mask = NULL;
++  float thr = 0.5f;
++  if(from_png)
++  {
++    thr = json_object_get_double_member_with_default(params, "threshold", 0.5);
++    if(!(thr > 0 && thr < 1))
++    {
++      *err = _ERR(API_E_PARAMS, "threshold", "threshold must be between 0 and 1");
++      return FALSE;
++    }
++    mask = _read_trace_png(json_object_get_string_member_with_default(params, "path", NULL),
++                           s, &mw, &mh, err);
++    if(!mask) return FALSE;
++  }
++  else
++  {
++#ifndef HAVE_AI
++    *err = _ERR(API_E_UNAVAILABLE, NULL, "this darktable was built without AI (USE_AI)");
++    return FALSE;
++#else
+   if(!dt_ai_registry_is_enabled())
+   {
+     *err = _ERR(API_E_UNAVAILABLE, NULL, "AI features are off in darktable's preferences (plugins/ai/enabled)");
+@@ -8734,17 +8804,6 @@
+     *err = _ERR(API_E_PARAMS, "points", "mask_ai needs points [{x, y, include}] with at least one include point on the object");
+     return FALSE;
+   }
+-  const char *combine = params ? json_object_get_string_member_with_default(params, "combine", "union") : "union";
+-  const int op = _combine_state(combine);
+-  if(op < 0)
+-  {
+-    g_free(p);
+-    *err = _ERR(API_E_PARAMS, "combine", "combine: " API_COMBINE_NAMES);
+-    return FALSE;
+-  }
+-  const gboolean inverted = params ? json_object_get_boolean_member_with_default(params, "inverted", FALSE) : FALSE;
+-  const gint64 t0 = g_get_monotonic_time();
+-
+   if(_seg_job)
+   {
+     g_free(p);
+@@ -8759,8 +8818,6 @@
+ 
+   // the photo as rendered, encoded at darktable's size (1536 by default);
+   // kept while the photo and its geometry stay the same
+-  _session_t *gui = _cur;
+-  _session_t *s = NULL;
+   uint8_t *rgb = NULL;
+   int rw = 0, rh = 0;
+   gchar *key = NULL;
+@@ -8789,7 +8846,7 @@
+     *err = g_strdup("the AI mask model could not encode the photo");
+     return FALSE;
+   }
+-  const gint64 t1 = g_get_monotonic_time();
++  t1 = g_get_monotonic_time();
+ 
+   // the points in encoding pixels, then the mask
+   dt_seg_point_t *sp = g_new(dt_seg_point_t, n);
+@@ -8800,10 +8857,9 @@
+     sp[k].label = (int)p[k][2];
+   }
+   dt_seg_reset_prev_mask(_seg);
+-  int mw = 0, mh = 0;
+-  float *mask = dt_seg_compute_mask(_seg, sp, n, &mw, &mh);
++  mask = dt_seg_compute_mask(_seg, sp, n, &mw, &mh);
+   g_free(sp);
+-  const float thr = CLAMP(dt_conf_key_exists("plugins/darkroom/masks/object/threshold")
++  thr = CLAMP(dt_conf_key_exists("plugins/darkroom/masks/object/threshold")
+                           ? dt_conf_get_float("plugins/darkroom/masks/object/threshold") : 0.5f, 0.3f, 0.9f);
+   if(!mask || !mw || !mh)
+   {
+@@ -8815,6 +8871,8 @@
+   }
+   _keep_component(mask, mw, mh, thr, (int)(p[seed][0] * mw), (int)(p[seed][1] * mh));
+   g_free(p);
++#endif
++  }
+   size_t area = 0;
+   for(size_t k = 0; k < (size_t)mw * mh; k++)
+   {
+@@ -8833,7 +8891,7 @@
+   {
+     _cur = gui;
+     g_list_free(signs);
+-    *err = g_strdup("the AI mask had no outline to trace");
++    *err = g_strdup("the mask had no outline to trace");
+     return FALSE;
+   }
+ 
+@@ -8868,12 +8926,14 @@
+ 
+   // the paths in a group, holes subtracted, named as the darkroom names them
+   dt_develop_t *dev = _cur->dev;
++  const char *path_label = from_png ? "traced path" : _("ai object");
++  const char *group_label = from_png ? "traced mask" : _("ai object group");
+   int paths = 0, groups = 0;
+   for(GList *l = dev->forms; l; l = g_list_next(l))
+   {
+     const dt_masks_form_t *f = l->data;
+-    if(g_str_has_prefix(f->name, _("ai object group"))) groups++;
+-    else if(g_str_has_prefix(f->name, _("ai object"))) paths++;
++    if(g_str_has_prefix(f->name, group_label)) groups++;
++    else if(g_str_has_prefix(f->name, path_label)) paths++;
+   }
+ #ifdef HAVE_MASKS_FLEXI
+   // as darktable's "apply as paths" makes a traced object: the union of its
+@@ -8889,7 +8949,7 @@
+   for(GList *l = forms; l; l = g_list_next(l), sg = sg ? g_list_next(sg) : NULL)
+   {
+     dt_masks_form_t *f = l->data;
+-    snprintf(f->name, sizeof(f->name), "%s #%d", _("ai object"), ++paths);
++    snprintf(f->name, sizeof(f->name), "%s #%d", path_label, ++paths);
+     dev->forms = g_list_append(dev->forms, f);
+ #ifdef HAVE_MASKS_FLEXI
+     const gboolean hole = sg && GPOINTER_TO_INT(sg->data) == '-';
+@@ -8907,7 +8967,7 @@
+       {
+         // the outline moves into a new difference group, which takes its place
+         holes = _flexi_group_new(dev, DT_MASKS_STATE_FLEXI_DIFFERENCE);
+-        snprintf(holes->name, sizeof(holes->name), "%s #%d", _("ai object area"), paths);
++        snprintf(holes->name, sizeof(holes->name), "%s #%d", from_png ? "traced area" : _("ai object area"), paths);
+         dev->forms = g_list_append(dev->forms, holes);
+         dt_masks_point_group_t *o = _flexi_member(outline->formid);
+         o->parentid = holes->formid;
+@@ -8927,7 +8987,7 @@
+   g_list_free(forms);
+   g_list_free(signs);
+   // save_creation would number it as a plain group
+-  gchar *name = add_key ? g_strdup(add_key) : g_strdup_printf("%s #%d", _("ai object group"), groups + 1);
++  gchar *name = add_key ? g_strdup(add_key) : g_strdup_printf("%s #%d", group_label, groups + 1);
+   const gboolean attached = _mask_attach(m, grp, op, inverted, name, b);
+   g_free(name);
+   if(!attached) return FALSE;
+@@ -8941,7 +9001,6 @@
+   json_builder_set_member_name(b, "ms");
+   json_builder_add_int_value(b, (g_get_monotonic_time() - t0) / 1000);
+   return TRUE;
+-#endif
+ }
+ 
+ // ---- background jobs ----------------------------------------------------------
+@@ -12737,7 +12796,7 @@
+   "geometry_set", "perspective_fit", "coords", "retouch_list", "retouch_heal", "retouch_add", "retouch_set",
+   "retouch_add.shape", "retouch_add.scale", "retouch_set.shape", "retouch_set.scale", "retouch_scales",
+   "retouch_remove", "blend_get", "blend_set", "mask_add", "mask_list",
+-  "mask_remove", "mask_set", "mask_attach", "mask_add.path", "mask_add.corners", "mask_add.key", "mask_ai", "mask_ai.key", "retouch_add.key", "module_add.key", "image_duplicate.key", "mask_ai_encode", "export.background", "sample", "sample.blend_of", "ai_denoise",
++  "mask_remove", "mask_set", "mask_attach", "mask_add.path", "mask_add.corners", "mask_add.key", "mask_ai", "mask_trace", "mask_ai.key", "retouch_add.key", "module_add.key", "image_duplicate.key", "mask_ai_encode", "export.background", "sample", "sample.blend_of", "ai_denoise",
+ #ifdef HAVE_OVERLAY_COMPOSITE_HQ
+   "ai_fill",
+ #if defined(HAVE_AI) && defined(PNG_SIMPLIFIED_READ_SUPPORTED) && defined(PNG_SIMPLIFIED_WRITE_SUPPORTED)
+@@ -12774,7 +12833,7 @@
+   { "coords", NULL }, { "retouch_list", NULL }, { "retouch_heal", "edit" },
+   { "retouch_add", "edit" }, { "retouch_set", "edit" }, { "retouch_scales", "edit" }, { "retouch_remove", "edit" },
+   { "blend_get", NULL }, { "blend_set", "edit" }, { "mask_add", "edit" }, { "mask_list", NULL },
+-  { "mask_remove", "edit" }, { "mask_set", "edit" }, { "mask_attach", "edit" }, { "mask_ai", "edit" }, { "mask_ai_encode", NULL }, { "sample", NULL },
++  { "mask_remove", "edit" }, { "mask_set", "edit" }, { "mask_attach", "edit" }, { "mask_ai", "edit" }, { "mask_trace", "edit" }, { "mask_ai_encode", NULL }, { "sample", NULL },
+   { "module_move", "edit" }, { "picker_list", NULL }, { "picker_apply", NULL }, { "toneequal_mask", NULL }, { "curve_get", NULL }, { "curve_set", "edit" },
+   { "module_add", "edit" }, { "ai_fill", "edit" }, { "module_remove", "edit" }, { "module_rename", "edit" }, { "history_compress", "saved" },
+   { "module_set", "edit" }, { "module_enable", "edit" }, { "capture_autotune", "edit" }, { "history_end", "edit" }, { "geometry_set", "edit" }, { "perspective_fit", "edit" },
+@@ -13135,7 +13194,9 @@
+   else if(!g_strcmp0(method, "mask_add"))
+     _mask_add(params, b, &err);
+   else if(!g_strcmp0(method, "mask_ai"))
+-    _mask_ai(params, b, &err);
++    _mask_trace(params, b, &err, FALSE);
++  else if(!g_strcmp0(method, "mask_trace"))
++    _mask_trace(params, b, &err, TRUE);
+   else if(!g_strcmp0(method, "mask_ai_encode"))
+     _mask_ai_encode(params, b, &err);
+   else if(!g_strcmp0(method, "mask_list"))

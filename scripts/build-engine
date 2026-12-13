@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+revision=92a234c5a612ceb69fc404d6d30629ddfd9fcadd
+src=.build/source
+build="${DT_BUILD:-.build/engine}"
+if [[ ! -d "$src/.git" ]]; then
+  git init -q "$src"
+  git -C "$src" remote add origin https://github.com/mmcc-xx/darktable.git
+fi
+if [[ "$(git -C "$src" rev-parse --verify HEAD 2>/dev/null || true)" != "$revision" ]]; then
+  git -C "$src" fetch --depth=1 origin "$revision"
+  git -C "$src" checkout --detach "$revision"
+fi
+git -C "$src" submodule update --init --depth 1 --jobs 4 -- src/external
+# The optional audit renderer uses only committed upstream files. Never
+# reverse the edits in the working tree to make a comparison build.
+if [[ "${1:-}" == --reference ]]; then
+  api=OFF
+  build=.build/reference
+  snapshot=".build/reference-src/$revision"
+  if [[ ! -d "$snapshot" ]]; then
+    mkdir -p .build/reference-src
+    temp="$(mktemp -d .build/reference-src/tmp.XXXXXXXX)"
+    trap 'rm -rf "$temp"' EXIT
+    git -C "$src" archive "$revision" | tar -xf - -C "$temp"
+    git -C "$src" ls-tree "$revision:src/external" | while read -r mode type commit name; do
+      [[ "$type" == commit ]] || continue
+      mkdir -p "$temp/src/external/$name"
+      git -C "$src/src/external/$name" archive "$commit" | tar -xf - -C "$temp/src/external/$name"
+    done
+    mv "$temp" "$snapshot"
+  fi
+  src="$snapshot"
+else
+  api=ON
+  # Apply only known patches. A previous install can have an older version
+  # of editing.patch. Reverse that copy first without resetting user changes.
+  base="$PWD/engine/mask-trace.patch"
+  patch="$PWD/engine/editing.patch"
+  previous="$PWD/.build/applied.patch"
+  if ! git -C "$src" apply --reverse --check "$patch" 2>/dev/null; then
+    if [[ -f "$previous" ]] && git -C "$src" apply --reverse --check "$previous" 2>/dev/null; then
+      git -C "$src" apply --reverse "$previous"
+    fi
+    if ! git -C "$src" apply --reverse --check "$base" 2>/dev/null; then
+      git -C "$src" apply "$base"
+    fi
+    git -C "$src" apply "$patch"
+  fi
+  cp "$patch" "$previous"
+  mkdir -p "$src/src/api/agent"
+  for file in engine/agent/*.inc; do
+    dest="$src/src/api/agent/${file##*/}"
+    cmp -s "$file" "$dest" || cp "$file" "$dest"
+  done
+fi
+if [[ "$(uname)" == Darwin ]]; then
+  export CMAKE_PREFIX_PATH="$(brew --prefix libomp):$(brew --prefix curl):$(brew --prefix libarchive):${CMAKE_PREFIX_PATH:-}"
+fi
+cmake -S "$src" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DPROJECT_VERSION=5.7.0 \
+  -DUSE_API="$api" -DUSE_MCP=OFF -DUSE_AI="${DT_AI:-${DT_FULL:-0}}" -DUSE_OPENCV=OFF -DUSE_LUA=OFF \
+  -DUSE_GMIC="${DT_GMIC:-${DT_FULL:-0}}" -DUSE_MAP=OFF -DUSE_CAMERA_SUPPORT=OFF -DUSE_PORTMIDI=OFF \
+  -DBUILD_TESTING=OFF -DBUILD_PRINT=OFF -DBUILD_CMSTEST=OFF -DBUILD_RS_IDENTIFY=OFF \
+  -DTESTBUILD_OPENCL_PROGRAMS=OFF -DUSE_GRAPHICSMAGICK=OFF -DUSE_LIBSECRET=OFF \
+  -DUSE_SDL2=OFF -DUSE_KWALLET=OFF
+# CMake may quietly disable optional features if a header or library is missing.
+require_feature() {
+  grep -Eq -- "-DHAVE_$1([ =]|$)" "$build/build.ninja" || {
+    echo "Missing $1 support. Check the CMake dependency report above." >&2
+    exit 1
+  }
+}
+if [[ "${DT_AI:-${DT_FULL:-0}}" == 1 ]]; then require_feature AI; fi
+if [[ "${DT_GMIC:-${DT_FULL:-0}}" == 1 ]]; then require_feature GMIC; fi
+if [[ "${DT_CODECS:-${DT_FULL:-0}}" == 1 ]]; then
+  for codec in WEBP OPENJPEG LIBAVIF LIBHEIF LIBJXL OPENEXR; do require_feature "$codec"; done
+fi
+cmake --build "$build" --parallel "${DT_JOBS:-8}"
+
+./scripts/lens-data "$build/share"

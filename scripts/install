@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+prefix="${PREFIX:-$HOME/.local}"
+build="${DT_BUILD:-.build/engine}"
+[[ "$prefix" == /* ]] || { echo 'Use an absolute PREFIX' >&2; exit 1; }
+dest="$prefix/lib/dt-agent"
+link="$prefix/bin/dt"
+if [[ -e "$link" || -L "$link" ]]; then
+  [[ "$(readlink "$link" || true)" == "$dest/bin/dt" ]] || { echo "Refusing to replace $link" >&2; exit 1; }
+fi
+if [[ -e "$dest" || -L "$dest" ]]; then
+  [[ ! -L "$dest" && -f "$dest/.dt-managed" ]] || { echo "Refusing to replace $dest" >&2; exit 1; }
+fi
+mkdir -p "$prefix/bin" "$prefix/lib"
+stage="$(mktemp -d "$prefix/lib/.dt-install.XXXXXXXX")"
+trap 'rm -rf "$stage"' EXIT
+cmake --install "$build" --prefix "$stage" >.build/install.log
+if [[ -f "$build/share/lensfun/.dt-calibrations" ]]; then
+  cp -R "$build/share/lensfun" "$stage/share/"
+fi
+if [[ -n "${DT_RUNTIME_DIR:-}" ]]; then
+  cp -RPp "$DT_RUNTIME_DIR/"*.dylib "$stage/lib/darktable/"
+  if [[ -d "$DT_RUNTIME_DIR/licenses" ]]; then cp -R "$DT_RUNTIME_DIR/licenses" "$stage/"; fi
+fi
+install -m 755 dt "$stage/bin/dt"
+install -m 755 scripts/uninstall "$stage/bin/uninstall"
+install -m 644 .build/source/LICENSE "$stage/LICENSE.darktable"
+touch "$stage/.dt-managed"
+# Check the relocated worker with a disposable catalog before touching the
+# previous installation. A successful Go build alone cannot detect missing plugins.
+(
+  unset DT_ENGINE
+  DT_HOME="$(mktemp -d /tmp/dt-probe.XXXXXXXX)"
+  export DT_HOME
+  trap '"$stage/bin/dt" stop >/dev/null || true; rm -rf "$DT_HOME"' EXIT
+  "$stage/bin/dt" export_formats >/dev/null || {
+    if [[ -f "$DT_HOME/engine.log" ]]; then tail -30 "$DT_HOME/engine.log" >&2; fi
+    exit 1
+  }
+)
+if [[ -f "$dest/.dt-managed" ]]; then
+  "$dest/bin/dt" stop
+  mv "$dest" "$stage.old"
+fi
+if ! mv "$stage" "$dest"; then
+  if [[ -d "$stage.old" ]]; then mv "$stage.old" "$dest"; fi
+  exit 1
+fi
+if [[ -d "$stage.old" ]]; then rm -rf "$stage.old"; fi
+if [[ ! -L "$link" ]]; then ln -s "$dest/bin/dt" "$link"; fi
+echo "Installed $link. Run dt --help. Use dt uninstall to remove it."
+case ":$PATH:" in *":$prefix/bin:"*) ;; *) echo "Add $prefix/bin to PATH or use the absolute command above.";; esac
