@@ -54,8 +54,25 @@ func mcpResult(res result, err error) (*mcp.CallToolResult, object, error) {
 }
 
 func serve(ctx context.Context, w workspace) error {
-	s := mcp.NewServer(&mcp.Implementation{Name: "dt", Version: "0.1.0"}, nil)
-	mcp.AddTool(s, &mcp.Tool{Name: "dt_help", Description: "Discover local darktable editing, mask, catalog and export actions. Pass an action for units and usage."},
+	return newMCPServer(w).Run(ctx, &mcp.StdioTransport{})
+}
+
+func newMCPServer(w workspace) *mcp.Server {
+	s := mcp.NewServer(&mcp.Implementation{
+		Name:        "dt",
+		Version:     "0.1.0",
+		Title:       "darktable photo editor",
+		Description: "Nondestructive color grading, color correction, RAW development, masking and export for local photos.",
+	}, &mcp.ServerOptions{
+		Instructions: `For requests like "color grade this photo", "colour grade IMG_1234.CR3" or "give this shot a film look", start with dt_open on the local photo.` +
+			" Pass its imgid to dt_preview to inspect the image, adjust modules with dt_call, then check the result with dt_preview. Use dt_help for action parameters." +
+			" Edits autosave in a private darktable catalog. To deliver an edited file, export to a new path.",
+	})
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "dt_help",
+		Title:       "Browse darktable actions",
+		Description: "Find darktable actions for photo editing, masking, catalog management and export. Pass an action for units and usage.",
+	},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in helpInput) (*mcp.CallToolResult, any, error) {
 			if in.Scope != "" {
 				if in.Action != "" || (in.Scope != "photo" && in.Scope != "catalog") {
@@ -66,19 +83,34 @@ func serve(ctx context.Context, w workspace) error {
 			text, err := describe(in.Action)
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, err
 		})
-	mcp.AddTool(s, &mcp.Tool{Name: "dt_open", Description: "Open one local photo nondestructively in the private catalog. Keep imgid for later calls."},
+	mcp.AddTool(s, &mcp.Tool{
+		Name:  "dt_open",
+		Title: "Open a photo for color grading or editing",
+		Description: "Start here to color grade, color correct or edit an existing local photo (including RAW, JPEG and TIFF) in darktable. " +
+			"Opens the original by reference in a private catalog. Pass the returned imgid to dt_preview and dt_call.",
+	},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in openInput) (*mcp.CallToolResult, object, error) {
 			res, err := w.run(ctx, request{action: "open", args: object{"path": in.Path}, mcp: true})
 			return nil, res.data, err
 		})
-	mcp.AddTool(s, &mcp.Tool{Name: "dt_call", Description: "Run one action from dt_help. Edits autosave. Use module_list and module_get for fields and actions. Mask positions default to image fractions. Use space=pixels for fine placement, mask_import for soft masks, mask_trace for paths, mask_render for measurements. Use export with path to write a new file."},
+	mcp.AddTool(s, &mcp.Tool{
+		Name:  "dt_call",
+		Title: "Edit photos and manage the darktable catalog",
+		Description: "Apply a color grade, adjust exposure, white balance or contrast, or run another darktable action from dt_help. " +
+			"Use module_list and module_get to inspect controls and module_set to edit. Edits autosave. " +
+			"Mask positions default to image fractions. Use space=pixels for fine placement, mask_import for soft masks, mask_trace for paths, mask_render for measurements. Use export with path to write a new file.",
+	},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in actionInput) (*mcp.CallToolResult, object, error) {
 			if in.Action == "preview" || in.Action == "open" {
 				return nil, nil, errors.New("use dt_preview or dt_open")
 			}
 			return mcpResult(w.run(ctx, request{action: in.Action, id: in.ID, args: in.Params, mcp: true}))
 		})
-	mcp.AddTool(s, &mcp.Tool{Name: "dt_preview", Description: "Inspect the rendered image, a zoomed region or a module mask inline. Creates no persistent output."},
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "dt_preview",
+		Title:       "Preview a darktable edit",
+		Description: "Check a photo's color grade, inspect a zoomed region or view a module mask inline. Use history_end to compare with an earlier edit. Creates no persistent output.",
+	},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in previewInput) (*mcp.CallToolResult, object, error) {
 			var p object
 			b, err := json.Marshal(in)
@@ -91,5 +123,5 @@ func serve(ctx context.Context, w workspace) error {
 			delete(p, "imgid")
 			return mcpResult(w.run(ctx, request{action: "preview", id: in.ID, args: p, mcp: true}))
 		})
-	return s.Run(ctx, &mcp.StdioTransport{})
+	return s
 }

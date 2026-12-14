@@ -71,6 +71,40 @@ func TestPublicDirectory(t *testing.T) {
 	}
 }
 
+func TestMCPColorGradeDiscovery(t *testing.T) {
+	ctx := t.Context()
+	serverConn, clientConn := mcp.NewInMemoryTransports()
+	server, err := newMCPServer(workspace{t.TempDir()}).Connect(ctx, serverConn, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "dt-test", Version: "1"}, nil)
+	session, err := client.Connect(ctx, clientConn, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	init := session.InitializeResult()
+	for _, term := range []string{"color grade", "dt_open", "dt_preview", "dt_call"} {
+		if !strings.Contains(init.Instructions, term) {
+			t.Errorf("server instructions missing %q", term)
+		}
+	}
+	// Some clients search only the tool descriptions, without server instructions.
+	list, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range list.Tools {
+		if tool.Name == "dt_open" && strings.Contains(tool.Description, "color grade") {
+			return
+		}
+	}
+	t.Error("tools/list does not identify dt_open for a color grade request")
+}
+
 func TestEditNode(t *testing.T) {
 	e := new(engine) // raw space requires no engine call
 	n := object{"corner": []any{.5, .5}, "ctrl1": []any{.375, .25}, "ctrl2": []any{.625, .75}}
