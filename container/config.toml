@@ -1,0 +1,18 @@
+forced_login_method = "chatgpt"
+cli_auth_credentials_store = "file"
+approval_policy = "never"
+sandbox_mode = "read-only"
+web_search = "disabled"
+model_reasoning_effort = "max"
+
+[features]
+shell_tool = false
+view_image = false
+
+[mcp_servers.dt]
+command = "/opt/darktable/bin/dt"
+args = ["mcp"]
+required = true
+default_tools_approval_mode = "approve"
+tool_timeout_sec = 1800
+env = { DT_HOME = "/catalog" }

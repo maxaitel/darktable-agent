@@ -13,6 +13,7 @@ if [[ "$(git -C "$src" rev-parse --verify HEAD 2>/dev/null || true)" != "$revisi
   git -C "$src" checkout --detach "$revision"
 fi
 git -C "$src" submodule update --init --depth 1 --jobs 4 -- src/external
+if [[ "${1:-}" == --fetch-only ]]; then exit 0; fi
 # The optional audit renderer uses only committed upstream files. Never
 # reverse the edits in the working tree to make a comparison build.
 if [[ "${1:-}" == --reference ]]; then
@@ -59,6 +60,7 @@ if [[ "$(uname)" == Darwin ]]; then
   export CMAKE_PREFIX_PATH="$(brew --prefix libomp):$(brew --prefix curl):$(brew --prefix libarchive):${CMAKE_PREFIX_PATH:-}"
 fi
 cmake -S "$src" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DPROJECT_VERSION=5.7.0 \
+  -DBINARY_PACKAGE_BUILD="${DT_PORTABLE:-OFF}" \
   -DUSE_API="$api" -DUSE_MCP=OFF -DUSE_AI="${DT_AI:-${DT_FULL:-0}}" -DUSE_OPENCV=OFF -DUSE_LUA=OFF \
   -DUSE_GMIC="${DT_GMIC:-${DT_FULL:-0}}" -DUSE_MAP=OFF -DUSE_CAMERA_SUPPORT=OFF -DUSE_PORTMIDI=OFF \
   -DBUILD_TESTING=OFF -DBUILD_PRINT=OFF -DBUILD_CMSTEST=OFF -DBUILD_RS_IDENTIFY=OFF \

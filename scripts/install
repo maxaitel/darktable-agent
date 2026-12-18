@@ -26,6 +26,9 @@ fi
 install -m 755 dt "$stage/bin/dt"
 install -m 755 scripts/uninstall "$stage/bin/uninstall"
 install -m 644 .build/source/LICENSE "$stage/LICENSE.darktable"
+scripts/collect-notices go "$stage/licenses" .
+scripts/collect-notices engine "$stage/licenses"
+install -m 0644 THIRD-PARTY.md "$stage/licenses/"
 touch "$stage/.dt-managed"
 # Check the relocated worker with a disposable catalog before touching the
 # previous installation. A successful Go build alone cannot detect missing plugins.

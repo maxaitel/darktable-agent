@@ -228,7 +228,17 @@ func run(args []string) error {
 	}
 	ctx := context.Background()
 	if args[0] == "mcp" {
-		return serve(ctx, w)
+		id := 0
+		if len(args) != 1 {
+			if len(args) != 3 || args[1] != "--grade" {
+				return errors.New("usage: dt mcp [--grade IMAGE_ID]")
+			}
+			id, err = strconv.Atoi(args[2])
+			if err != nil || id < 1 || !whole(id, 1) {
+				return errors.New("invalid grading image ID")
+			}
+		}
+		return serve(ctx, w, id)
 	}
 	r, err := parse(args)
 	if err != nil {

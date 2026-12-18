@@ -71,6 +71,56 @@ func TestPublicDirectory(t *testing.T) {
 	}
 }
 
+func TestGradingScope(t *testing.T) {
+	for _, args := range [][]string{{"mcp", "--grade"}, {"mcp", "--grade", "0"}, {"mcp", "--grade", "-1"}, {"mcp", "--grade", "text"}} {
+		if run(args) == nil {
+			t.Fatal("invalid grading mode was accepted")
+		}
+	}
+	ctx := t.Context()
+	sc, cc := mcp.NewInMemoryTransports()
+	server, err := photoServer(workspace{t.TempDir()}, 7).Connect(ctx, sc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "grade-test", Version: "1"}, nil)
+	session, err := client.Connect(ctx, cc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	list, err := session.ListTools(ctx, nil)
+	if err != nil || len(list.Tools) != 3 {
+		t.Fatal("expected three grading tools", err)
+	}
+	for _, tool := range list.Tools {
+		if tool.Name == "dt_open" {
+			t.Error("unexpected file access")
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		input object
+	}{
+		{"dt_call", object{"imgid": 8, "action": "module_list"}},
+		{"dt_call", object{"imgid": 7, "action": "image_info"}},
+		{"dt_call", object{"imgid": 7, "action": "export"}},
+		{"dt_call", object{"imgid": 7, "action": "images_list"}},
+		{"dt_preview", object{"imgid": 8}},
+	} {
+		reply, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tc.name, Arguments: tc.input})
+		if err != nil || !reply.IsError || !strings.Contains(reply.Content[0].(*mcp.TextContent).Text, "assigned image") {
+			t.Errorf("expected grading scope check for %s: %v", tc.name, err)
+		}
+	}
+	for name, m := range methods {
+		if gradingAction(name) && (m.scope == catalog || strings.Contains(" "+m.keys+" ", " path ")) {
+			t.Errorf("review scope of %s", name)
+		}
+	}
+}
+
 func TestMCPColorGradeDiscovery(t *testing.T) {
 	ctx := t.Context()
 	serverConn, clientConn := mcp.NewInMemoryTransports()

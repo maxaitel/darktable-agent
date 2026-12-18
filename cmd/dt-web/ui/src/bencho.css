@@ -1,0 +1,290 @@
+/* Bencho Image Shimmer adapted for a dark contact sheet. */
+
+.ish {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  --ish-ground: var(--muted);
+  --ish-a: rgba(122, 162, 255, 0.042);
+  --ish-b: rgba(184, 146, 255, 0.042);
+  --ish-c: rgba(255, 176, 146, 0.042);
+  --ish-shade: color-mix(in srgb, var(--fill-on, #17181a) 3%, transparent);
+}
+
+.ish-tile {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--radius);
+  overflow: hidden;
+  isolation: isolate;
+  background:
+    linear-gradient(
+        104deg,
+        transparent 32%,
+        var(--ish-a) 42%,
+        var(--ish-b) 50%,
+        var(--ish-c) 58%,
+        transparent 68%
+      )
+      0 0 / 300% 100% no-repeat,
+    linear-gradient(118deg, transparent 40%, var(--ish-shade) 50%, transparent 60%) 0 0 / 340% 100%
+      no-repeat,
+    var(--ish-ground);
+  animation: ish-sweep var(--ish-dur, 2.4s) cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.ish-tile::before {
+  content: '';
+  position: absolute;
+  inset: -30%;
+  z-index: -1;
+  background:
+    radial-gradient(closest-side, var(--ish-a), transparent) 20% 30% / 60% 60% no-repeat,
+    radial-gradient(closest-side, var(--ish-c), transparent) 80% 75% / 55% 55% no-repeat;
+  filter: blur(18px);
+  opacity: 0.7;
+  animation: ish-drift 9s ease-in-out infinite alternate;
+  pointer-events: none;
+}
+
+.ish-tile::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  border-radius: inherit;
+  background: linear-gradient(
+      104deg,
+      transparent 36%,
+      rgba(122, 162, 255, 0.12) 44%,
+      rgba(184, 146, 255, 0.17) 50%,
+      rgba(255, 176, 146, 0.12) 56%,
+      transparent 64%
+    )
+    0 0 / 300% 100% no-repeat;
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box exclude,
+    linear-gradient(#000 0 0);
+  animation: ish-rim var(--ish-dur, 2.4s) cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ish-tile,
+  .ish-tile::before,
+  .ish-tile::after {
+    animation: none;
+  }
+}
+
+@keyframes ish-sweep {
+  from {
+    background-position:
+      120% 0,
+      135% 0,
+      0 0;
+  }
+  to {
+    background-position:
+      -20% 0,
+      -35% 0,
+      0 0;
+  }
+}
+
+@keyframes ish-rim {
+  from {
+    background-position: 120% 0;
+  }
+  to {
+    background-position: -20% 0;
+  }
+}
+
+@keyframes ish-drift {
+  from {
+    transform: translate(-6%, -4%) rotate(0deg);
+  }
+  to {
+    transform: translate(6%, 5%) rotate(20deg);
+  }
+}
+/* Bencho Thinking Loader + Agent Run */
+.tld-rays {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+.tld-rays line {
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  animation: rays 0.8s linear infinite;
+}
+@keyframes rays {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.12;
+  }
+}
+.tlr-item {
+  animation: tlr-arrive 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.tlr-clock[data-done] {
+  animation: tlr-settle 420ms cubic-bezier(0.24, 1.34, 0.38, 1) both;
+}
+@keyframes tlr-settle {
+  0% {
+    transform: scale(1.14);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+@keyframes tlr-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+    filter: blur(3px);
+  }
+}
+@keyframes tlr-shine {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -150% 0;
+  }
+}
+.rbr-roll {
+  --rbr-out: cubic-bezier(0.22, 1, 0.36, 1);
+  font-variant-numeric: tabular-nums;
+  vertical-align: bottom;
+}
+.rbr-roll {
+  display: inline-grid;
+  overflow: hidden;
+}
+.rbr-roll-in {
+  grid-area: 1 / 1;
+  animation: rbr-fade 260ms var(--rbr-out) both;
+}
+.rbr-roll-in[data-dir='1'] {
+  animation-name: rbr-up;
+}
+.rbr-roll-in[data-dir='-1'] {
+  animation-name: rbr-down;
+}
+@keyframes rbr-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes rbr-up {
+  from {
+    transform: translateY(80%);
+    opacity: 0;
+    filter: blur(2px);
+  }
+}
+@keyframes rbr-down {
+  from {
+    transform: translateY(-80%);
+    opacity: 0;
+    filter: blur(2px);
+  }
+}
+
+/* Bencho Upload dropzone. Feedback follows actual file transfer state. */
+.upl-roll {
+  display: inline-flex;
+  vertical-align: -0.05em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1em;
+  height: 1em;
+  overflow: hidden;
+}
+
+.upl-roll-col {
+  display: inline-block;
+  height: 1em;
+  overflow: hidden;
+}
+
+.upl-roll-strip {
+  display: flex;
+  flex-direction: column;
+  transition: transform 220ms cubic-bezier(0.24, 1.34, 0.38, 1);
+}
+
+.upl-roll-strip > span {
+  height: 1em;
+}
+
+.upl-page-line {
+  stroke: var(--muted-foreground);
+  stroke-width: 1.6;
+  fill: none;
+}
+.upl-page-ext {
+  fill: var(--primary-foreground);
+  font-family: var(--font-sans);
+  font-weight: 670;
+  letter-spacing: 0;
+}
+.upl-tick {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--success);
+  color: var(--primary-foreground);
+  animation: upl-pop 380ms cubic-bezier(0.3, 1.6, 0.4, 1) both;
+}
+.upl-tick svg {
+  width: 13px;
+  height: 13px;
+  stroke-width: 2.5;
+}
+.upload-row > .upl-icon {
+  width: 28px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.upl-zone {
+  animation: upl-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.upl-zone svg {
+  animation: upl-land 320ms var(--pop) both;
+}
+@keyframes upl-in {
+  from {
+    scale: 0.985;
+    opacity: 0;
+  }
+}
+@keyframes upl-land {
+  from {
+    opacity: 0;
+    scale: 0.85;
+    translate: 0 10px;
+  }
+}
+@keyframes upl-pop {
+  from {
+    scale: 0;
+  }
+}

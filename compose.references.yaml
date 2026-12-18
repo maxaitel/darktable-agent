@@ -1,0 +1,33 @@
+# Opt in to public visual references for trusted briefs.
+services:
+  editor:
+    environment:
+      DT_REFERENCES: "1"
+    depends_on:
+      browser:
+        condition: service_healthy
+  # Microsoft's Playwright MCP 0.0.87, with no host ports or shared volumes.
+  browser:
+    image: mcr.microsoft.com/playwright/mcp@sha256:34a09f5634672531a7955a6a9ae5a4934aa014ec7afc91606c91a8c060d30c14
+    command:
+      - --host=0.0.0.0
+      - --port=8931
+      - --allowed-hosts=browser:8931
+      - --isolated
+      - --ignore-roots
+      - --no-webmcp
+      - --caps=vision
+      - --snapshot-mode=none
+      - --codegen=none
+      - --idle-timeout=180000
+      - --output-dir=/tmp/screenshots
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    shm_size: 512mb
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('net').connect(8931,'127.0.0.1').on('connect', () => process.exit(0))"]
+      interval: 15s
+      start_period: 10s
+      timeout: 4s
+      retries: 3

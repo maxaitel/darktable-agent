@@ -69,10 +69,10 @@ static inline int _choice(const char *s, const char *const *names)
   for(int k = 0; names[k]; k++) if(!g_strcmp0(s,names[k])) return k;
   return -1;
 }
-static inline gboolean _read_vector(JsonArray *a, float *v, int n, double lo, double hi)
+static inline gboolean _read_vector(JsonArray *a, float *v, guint n, double lo, double hi)
 {
   if(!a || json_array_get_length(a) != n) return FALSE;
-  for(int i = 0; i < n; i++)
+  for(guint i = 0; i < n; i++)
   {
     if(!_in_range(json_array_get_element(a,i),lo,hi)) return FALSE;
     v[i] = json_array_get_double_element(a,i);

@@ -1,10 +1,30 @@
-# dt
+# Darkroom and dt
 
-Edit photos with darktable from a local CLI or four MCP tools. The Go command manages files and a private catalog. A pinned darktable worker runs the processing pipeline. Edits stay reversible, including module instances, curves, spot corrections and shared masks.
+Grade a batch in the browser or edit a single photo through the command line and MCP. Both use the same pinned [darktable](https://www.darktable.org/) engine. The web app saves grades as editable versions. The CLI keeps a separate private catalog and imports by reference.
+
+## Start Darkroom
+
+Use Git and a running Docker Desktop or Docker Engine 28+ with a current Compose plugin and Linux containers. Allow several GB of free space and internet access for the initial build. Docker builds the UI, the native engine, the CLI, the MCP server and the web service. No separate Go, Node or darktable installation is needed.
+
+```sh
+git clone https://github.com/maxaitel/darktable-agent.git
+cd darktable-agent
+docker compose up -d --build --wait
+```
+
+Open [Darkroom on this computer](http://127.0.0.1:8787/). Select **Sign in with ChatGPT** using your own Codex-enabled account. You may need to enable [device code login](https://learn.chatgpt.com/docs/auth#login-on-headless-devices). Usage counts against your account. The [CLI and MCP](#install-and-remove) work independently without a ChatGPT account.
+
+1. Choose **Upload photos**. Leave **Style** empty for an automatic grade or try “warm film, soft contrast”. Select **Upload & grade** and wait for upload confirmation. You can close the tab while the queue runs.
+2. Open **Library → Unseen**. Review **Live** previews, compare saved versions with **Base**, or send another edit.
+3. Export a rendered **JPEG** or download the original file with editable darktable history. The original may include location and camera metadata.
+
+**Privacy** · Use trusted photos and briefs on a private computer. The editor binds to loopback. Local users and processes can access the library. Grading sends previews, instructions and tool results to Codex. Live search and reference browsing are off by default. Do not forward the local port or share your login.
+
+`docker compose down` stops the app and preserves the library and credentials in Docker volumes. See [setup, optional references, backup and removal](docs/container.md#run-on-a-local-computer), [single-owner access](docs/container.md#run-on-a-personal-server) and the [JavaScript and HTTP API](docs/container.md#connect-a-frontend).
 
 ## Install and remove
 
-Tested on Apple Silicon macOS with Homebrew and the Xcode command line tools. To install the core editor, run these commands.
+For a native CLI and MCP install on Apple Silicon macOS, install Homebrew and the Xcode command line tools first. Start here if you only need the local editor. Skip the clone and change of directory if you already have this checkout.
 
 ```sh
 git clone https://github.com/maxaitel/darktable-agent.git
@@ -138,3 +158,5 @@ The CLI and MCP share a worker and catalog by default. MCP calls leave the CLI s
 Run `make engine build` and use `./dt` for source work. `DT_ENGINE` overrides the path to the patched darktable-api. `make test` runs Go tests. Setting `DT_TEST_BIN` and `DT_TEST_RAW` adds CLI and MCP integration checks. The [verification guide](docs/darkroom-parity.md#reproduce-or-extend-the-audit) covers independent renders and workflow tests in disposable libraries.
 
 The [pinned source](https://github.com/mmcc-xx/darktable/tree/92a234c5a612ceb69fc404d6d30629ddfd9fcadd) and [native patches](engine) use darktable's [GPL-3.0-or-later terms](engine/LICENSE). The [Go MCP SDK](https://github.com/modelcontextprotocol/go-sdk) handles the protocol.
+
+See the [source and dependency notices](THIRD-PARTY.md) and [release checks](docs/container.md#development-and-checks).

@@ -53,21 +53,48 @@ func mcpResult(res result, err error) (*mcp.CallToolResult, object, error) {
 	return &mcp.CallToolResult{Content: content}, res.data, nil
 }
 
-func serve(ctx context.Context, w workspace) error {
-	return newMCPServer(w).Run(ctx, &mcp.StdioTransport{})
+func serve(ctx context.Context, w workspace, imageID int) error {
+	return photoServer(w, imageID).Run(ctx, &mcp.StdioTransport{})
 }
 
 func newMCPServer(w workspace) *mcp.Server {
+	return photoServer(w, 0)
+}
+
+// Only the private control thread can open, export or snapshot files.
+// Each model thread gets a separate MCP process bound to its working image.
+// New actions are unavailable to that process until reviewed here.
+func gradingAction(action string) bool {
+	switch action {
+	case "module_list", "module_get", "module_set", "module_enable", "module_add",
+		"module_reset", "module_move", "module_rename", "order_get",
+		"picker_list", "picker_apply", "curve_get", "curve_set", "capture_autotune",
+		"geometry_get", "geometry_set", "perspective_fit", "coords", "sample",
+		"toneequal_mask", "blend_get", "blend_set", "mask_pick", "mask_list",
+		"mask_transform", "mask_manage", "mask_library", "mask_add", "mask_set",
+		"mask_node", "mask_attach", "mask_remove", "retouch_list", "retouch_add",
+		"retouch_set", "retouch_scales", "retouch_transfer", "retouch_remove",
+		"liquify_get", "liquify_set", "liquify_node", "history_list", "undo", "redo":
+		return true
+	}
+	return false
+}
+
+func photoServer(w workspace, imageID int) *mcp.Server {
+	restricted := imageID > 0
+	instructions := `For requests like "color grade this photo", "colour grade example.CR3" or "give this shot a film look", start with dt_open on the local photo.` +
+		" Pass its imgid to dt_preview to inspect the image, adjust modules with dt_call, then check the result with dt_preview. Use dt_help for action parameters." +
+		" Edits autosave in a private darktable catalog. To deliver an edited file, export to a new path."
+	callHelp := "Apply a color grade, adjust exposure, white balance or contrast. Use dt_help to list actions and dt_preview to inspect your changes."
+	if restricted {
+		instructions = "Edit only the already open image using its supplied imgid. Use dt_help for the available editing controls and dt_preview to inspect your work. The application manages files, snapshots and export."
+	}
 	s := mcp.NewServer(&mcp.Implementation{
 		Name:        "dt",
 		Version:     "0.1.0",
 		Title:       "darktable photo editor",
 		Description: "Nondestructive color grading, color correction, RAW development, masking and export for local photos.",
-	}, &mcp.ServerOptions{
-		Instructions: `For requests like "color grade this photo", "colour grade IMG_1234.CR3" or "give this shot a film look", start with dt_open on the local photo.` +
-			" Pass its imgid to dt_preview to inspect the image, adjust modules with dt_call, then check the result with dt_preview. Use dt_help for action parameters." +
-			" Edits autosave in a private darktable catalog. To deliver an edited file, export to a new path.",
-	})
+	}, &mcp.ServerOptions{Instructions: instructions})
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "dt_help",
 		Title:       "Browse darktable actions",
@@ -80,27 +107,30 @@ func newMCPServer(w workspace) *mcp.Server {
 				}
 				in.Action = in.Scope
 			}
-			text, err := describe(in.Action)
+			text, err := describeActions(in.Action, restricted)
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, err
 		})
+	if !restricted {
+		mcp.AddTool(s, &mcp.Tool{
+			Name:  "dt_open",
+			Title: "Open a photo for color grading or editing",
+			Description: "Start here to color grade, color correct or edit an existing local photo (including RAW, JPEG and TIFF) in darktable. " +
+				"Opens the original by reference in a private catalog. Pass the returned imgid to dt_preview and dt_call.",
+		},
+			func(ctx context.Context, _ *mcp.CallToolRequest, in openInput) (*mcp.CallToolResult, object, error) {
+				res, err := w.run(ctx, request{action: "open", args: object{"path": in.Path}, mcp: true})
+				return nil, res.data, err
+			})
+	}
 	mcp.AddTool(s, &mcp.Tool{
-		Name:  "dt_open",
-		Title: "Open a photo for color grading or editing",
-		Description: "Start here to color grade, color correct or edit an existing local photo (including RAW, JPEG and TIFF) in darktable. " +
-			"Opens the original by reference in a private catalog. Pass the returned imgid to dt_preview and dt_call.",
-	},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in openInput) (*mcp.CallToolResult, object, error) {
-			res, err := w.run(ctx, request{action: "open", args: object{"path": in.Path}, mcp: true})
-			return nil, res.data, err
-		})
-	mcp.AddTool(s, &mcp.Tool{
-		Name:  "dt_call",
-		Title: "Edit photos and manage the darktable catalog",
-		Description: "Apply a color grade, adjust exposure, white balance or contrast, or run another darktable action from dt_help. " +
-			"Use module_list and module_get to inspect controls and module_set to edit. Edits autosave. " +
-			"Mask positions default to image fractions. Use space=pixels for fine placement, mask_import for soft masks, mask_trace for paths, mask_render for measurements. Use export with path to write a new file.",
+		Name:        "dt_call",
+		Title:       "Edit photos and manage the darktable catalog",
+		Description: callHelp,
 	},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in actionInput) (*mcp.CallToolResult, object, error) {
+			if restricted && (in.ID != imageID || !gradingAction(in.Action)) {
+				return nil, nil, errors.New("use the assigned image and a grading action from dt_help")
+			}
 			if in.Action == "preview" || in.Action == "open" {
 				return nil, nil, errors.New("use dt_preview or dt_open")
 			}
@@ -112,6 +142,9 @@ func newMCPServer(w workspace) *mcp.Server {
 		Description: "Check a photo's color grade, inspect a zoomed region or view a module mask inline. Use history_end to compare with an earlier edit. Creates no persistent output.",
 	},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in previewInput) (*mcp.CallToolResult, object, error) {
+			if restricted && (in.ID != imageID || in.Proof != nil) {
+				return nil, nil, errors.New("preview the assigned image without external proof profiles")
+			}
 			var p object
 			b, err := json.Marshal(in)
 			if err != nil {

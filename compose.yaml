@@ -1,0 +1,28 @@
+name: dt-local
+services:
+  editor:
+    build: .
+    init: true
+    environment:
+      DT_FRONTEND_ORIGIN: ${DT_FRONTEND_ORIGIN:-}
+    ports:
+      - "127.0.0.1:${DT_PORT:-8787}:8080"
+    volumes:
+      - codex:/home/editor/.codex
+      - catalog:/catalog
+      - photos:/work
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 4s
+      start_period: 10s
+      retries: 3
+
+volumes:
+  codex:
+  catalog:
+  photos:

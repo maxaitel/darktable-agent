@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Copy upstream legal text only. Never copy the source, module or build cache.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+dest=${2:?provide a destination directory}
+mkdir -p "$dest"
+case "${1:-}" in
+  engine)
+    src=.build/source
+    for path in LICENSE src/external/{libxcf/LICENSE,rawspeed/LICENSE,whereami/LICENSE.MIT,OpenCL/LICENSE,LibRaw/LICENSE.LGPL,LibRaw/LICENSE.CDDL,LibRaw/README.md,LibRaw-cmake/LICENSE}; do
+      install -m 0644 "$src/$path" "$dest/darktable-${path//\//-}"
+    done
+    ;;
+  go)
+    shift 2
+    root=$(go env GOROOT)
+    if [[ ! -f "$root/LICENSE" && "$root" == */libexec ]]; then root="${root%/libexec}"; fi
+    install -m 0644 "$root/LICENSE" "$dest/go-LICENSE"
+    go list -deps -f '{{if .Module}}{{if not .Module.Main}}{{.Module.Path}} {{.Module.Dir}}{{end}}{{end}}' "$@" |
+      LC_ALL=C sort -u | while read -r mod dir; do
+        [[ -n "$mod" ]] || continue
+        install -m 0644 "$dir/LICENSE" "$dest/${mod//\//-}-LICENSE"
+        if [[ -f "$dir/NOTICE" ]]; then
+          install -m 0644 "$dir/NOTICE" "$dest/${mod//\//-}-NOTICE"
+        fi
+      done
+    ;;
+  *) echo 'usage: collect-notices engine|go DEST [GO_PACKAGES...]' >&2; exit 2 ;;
+esac

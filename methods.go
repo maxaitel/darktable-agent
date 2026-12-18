@@ -127,6 +127,20 @@ const photoScope = "Photo actions use the selected photo or --id N. MCP requires
 const catalogScope = "Catalog actions omit --id and the top-level MCP imgid."
 
 func describe(name string) (string, error) {
+	return describeActions(name, false)
+}
+
+func describeActions(name string, restricted bool) (string, error) {
+	if restricted {
+		switch name {
+		case "", "photo":
+			name = "photo"
+		default:
+			if !gradingAction(name) {
+				return "", fmt.Errorf("action unavailable in grading mode")
+			}
+		}
+	}
 	if name != "" && name != "photo" && name != "catalog" {
 		m, ok := methods[name]
 		if !ok {
@@ -140,6 +154,9 @@ func describe(name string) (string, error) {
 	}
 	names := make([]string, 0, len(methods))
 	for name := range methods {
+		if restricted && !gradingAction(name) {
+			continue
+		}
 		names = append(names, name)
 	}
 	sort.Strings(names)
