@@ -43,6 +43,8 @@ Expect `ok`. Visit [Darkroom](http://127.0.0.1:8787/). Use **Sign in with ChatGP
 
 No configuration file is required. If port 8787 is busy, copy [the example](../.env.example) to `.env`, set `DT_PORT=8888` and rerun the startup command. The default project is `dt-local`. To start another installation on the same machine, choose a separate `COMPOSE_PROJECT_NAME` and port first. Use the same settings on subsequent starts. A changed project name selects different volumes.
 
+On a rootless Docker host, Codex may warn about Linux user namespaces when probing its [command sandbox](https://learn.chatgpt.com/docs/sandboxing). Darkroom disables shell tools and edits through the separate darktable MCP process. Keep the container restrictions enabled. Use the synthetic container test below to verify that imports and editing work on your host.
+
 ### Stop, update or remove
 
 - Run `docker compose down` to stop and remove containers. Return with `docker compose up -d --wait`. Volumes survive.

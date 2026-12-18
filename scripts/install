@@ -7,7 +7,11 @@ build="${DT_BUILD:-.build/engine}"
 dest="$prefix/lib/dt-agent"
 link="$prefix/bin/dt"
 if [[ -e "$link" || -L "$link" ]]; then
-  [[ "$(readlink "$link" || true)" == "$dest/bin/dt" ]] || { echo "Refusing to replace $link" >&2; exit 1; }
+  # The prefix can be an alias. Also allow repair of our own dangling link.
+  [[ -L "$link" && ( "$link" -ef "$dest/bin/dt" || "$(readlink "$link")" == "$dest/bin/dt" ) ]] || {
+    echo "Refusing to replace $link" >&2
+    exit 1
+  }
 fi
 if [[ -e "$dest" || -L "$dest" ]]; then
   [[ ! -L "$dest" && -f "$dest/.dt-managed" ]] || { echo "Refusing to replace $dest" >&2; exit 1; }

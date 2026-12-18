@@ -7,6 +7,7 @@ link="$prefix/bin/dt"
 if [[ ! -e "$dest" ]]; then echo 'Already uninstalled.'; exit 0; fi
 [[ ! -L "$dest" && -f "$dest/.dt-managed" ]] || { echo "Unrecognized install at $dest" >&2; exit 1; }
 "$dest/bin/dt" stop
-if [[ -L "$link" && "$(readlink "$link")" == "$dest/bin/dt" ]]; then rm "$link"; fi
+# dt uninstall resolves the executable, so compare targets before removing it.
+if [[ -L "$link" && "$link" -ef "$dest/bin/dt" ]]; then rm "$link"; fi
 rm -rf "$dest"
 echo "Removed dt. Preserved photos, private catalog, exports and shared dependencies."

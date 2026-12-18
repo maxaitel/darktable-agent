@@ -22,6 +22,59 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// The installed Go command resolves its own executable before running the
+// uninstaller. The original PREFIX may include a symlink (e.g. macOS /tmp).
+func TestUninstallThroughPrefixAlias(t *testing.T) {
+	for _, managed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("managed=%t", managed), func(t *testing.T) {
+			root := t.TempDir()
+			prefix := filepath.Join(root, "real")
+			alias := filepath.Join(root, "alias")
+			dest := filepath.Join(prefix, "lib", "dt-agent")
+			link := filepath.Join(prefix, "bin", "dt")
+			for _, path := range []string{filepath.Dir(link), filepath.Join(dest, "bin")} {
+				if err := os.MkdirAll(path, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(prefix, alias); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dest, ".dt-managed"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dest, "bin", "dt"), []byte("#!/bin/sh\n[ \"$1\" = stop ]\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(alias, "lib", "dt-agent", "bin", "dt")
+			if !managed {
+				target = filepath.Join(root, "other")
+				if err := os.WriteFile(target, nil, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PREFIX", prefix)
+			t.Setenv("DT_HOME", filepath.Join(root, "catalog"))
+			if err := exec.Command("scripts/uninstall").Run(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Lstat(dest); !os.IsNotExist(err) {
+				t.Fatal("managed runtime remained")
+			}
+			if managed {
+				if _, err := os.Lstat(link); !os.IsNotExist(err) {
+					t.Fatal("managed link remained")
+				}
+			} else if got, err := os.Readlink(link); err != nil || got != target {
+				t.Fatal("unrelated link changed")
+			}
+		})
+	}
+}
+
 func TestCLI(t *testing.T) {
 	r, err := parse([]string{"--id", "9", "set", "exposure:2", "exposure=-0.25", "mode=manual"})
 	want := object{"operation": "exposure", "instance": 2, "values": object{"exposure": -.25, "mode": "manual"}}
