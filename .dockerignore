@@ -169,4 +169,10 @@
 !scripts/lens-data
 !shape.go
 !units.go
+!video.go
+!video_export.go
+!video_jobs.go
+!video_lut.go
+!video_preview.go
+!video_probe.go
 !workflow.go

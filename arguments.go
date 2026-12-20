@@ -72,6 +72,10 @@ func checkArgs(action string, p object) error {
 			return fmt.Errorf("%s contains a NUL", k)
 		}
 		switch k {
+		case "compare", "original":
+			if _, ok := v.(bool); !ok {
+				return fmt.Errorf("%s requires true or false", k)
+			}
 		case "space":
 			if action == "sample" && v != "image" && v != "pixels" && v != "preview" {
 				return errors.New("sample space must be image, pixels or preview")

@@ -60,7 +60,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -tags webui -o /bin/dt-web
 
 FROM debian:trixie-slim AS base
 RUN apt-get -o Acquire::Retries=3 update && apt-get install -y --no-install-recommends \
-    bash bubblewrap ca-certificates coreutils curl diffutils file fonts-dejavu-core git \
+    bash bubblewrap ca-certificates coreutils curl diffutils ffmpeg file fonts-dejavu-core git \
     libarchive13t64 libavif16 libexiv2-28 libexiv2-data libgomp1 libgtk-3-0t64 \
     libheif1 libheif-plugin-libde265 libjpeg62-turbo libjson-glib-1.0-0 libjxl0.11 \
     liblcms2-2 liblensfun1 liblensfun-data-v1 libopenexr-3-1-30 libopenjp2-7 \

@@ -1,6 +1,6 @@
 # Darkroom and dt
 
-Grade a batch in the browser or edit a single photo through the command line and MCP. Both use the same pinned [darktable](https://www.darktable.org/) engine. The web app saves grades as editable versions. The CLI keeps a separate private catalog and imports by reference.
+Grade a batch of photos in the browser or edit a photo or [video clip](#grade-a-video) through the command line and MCP. Both use the same pinned [darktable](https://www.darktable.org/) engine. The web app saves grades as editable versions. The CLI keeps a separate private catalog and imports by reference. For video, darktable builds the color transform and FFmpeg decodes and renders the movie.
 
 ## Start Darkroom
 
@@ -40,7 +40,27 @@ The installer adds missing Homebrew dependencies, builds the engine, and starts 
 - `dt uninstall` removes the command and its managed runtime. `make uninstall` also works from here with the original prefix. Your photos, edits, private resources, exports and shared dependencies stay in place. `make clean` removes the source build and local development command.
 - By default the workspace is `~/.local/share/dt-agent`. Set `DT_HOME` to a short, private directory for a separate project. Run `dt stop` before backing up **both `config` and `data`**, or before uninstalling from each active workspace. Cache files can be rebuilt.
 
-## First edit
+## Grade a video
+
+In Codex, attach a local movie and try “Color grade this for a funny documentary.” The same four tools handle photos and video. If you updated dt while Codex was running, reconnect the dt server or start a fresh session to load the new tools.
+
+From the CLI, look at the frames before choosing adjustments.
+
+```sh
+dt open /path/to/clip.MP4
+dt preview frames.jpg
+dt video_grade warmth=8 contrast=5 highlights=-12
+dt preview check.jpg compare=true
+dt export graded.mov
+dt export look.cube
+```
+
+- Use `time=2.5` for one frame, `times='[0,2,5]'` for several, or `original=true` for the source without input conversion. A comparison puts the source on the left and the current grade on the right. Statistics describe the preview before JPEG compression.
+- `dt help video_grade` lists the controls. Values are absolute. `undo`, `redo`, `history_list` and `history_end` work across restarts. Step zero includes the input conversion. To match the next clip, open it and use `dt video_grade from=VIDEO_ID` with the first clip's ID. This copies creative settings and keeps the new camera conversion.
+- Export a 10-bit ProRes 422 `.mov` for editing, H.264 `.mp4` for viewing or a 65³ `.cube` LUT for the original clip. **Use the LUT once on the source** with matching data levels. It already includes the camera conversion to SDR Rec.709 Gamma 2.4. A rendered movie already has the look baked in. Movies keep source resolution, timing, timecode when present, and all audio tracks by default. Use `audio=aac` for incompatible audio or `max_width=1920` for a smaller copy.
+- Video is available through the CLI and MCP. The Darkroom web uploader still accepts photos. See [video support and verification](docs/video.md) for input profiles, scope and limitations.
+
+## First photo edit
 
 ```sh
 dt open /path/to/photo.CR3
@@ -55,7 +75,7 @@ dt xmp_export path=edit.xmp
 
 `open` imports by reference. CLI calls use the selected image unless you give `dt --id 7 ...`. Keep the returned image ID in scripts, especially when working with several photos. Commands emit JSON on stdout. Errors go to stderr and set a nonzero exit code. Use a new filename for each output. The worker autosaves edits into the private library with automatic sidecar writing disabled. It stops after 90 idle seconds, or immediately with `dt stop`.
 
-Use `dt help` to list actions, `dt help photo` or `dt help catalog` to filter, and `dt help ACTION` for arguments. Any action accepts a JSON object, `@file.json` or `-` for stdin. Inspect the current image before choosing settings.
+Use `dt help` to list actions, `dt help video`, `dt help photo` or `dt help catalog` to filter, and `dt help ACTION` for arguments. Any action accepts a JSON object, `@file.json` or `-` for stdin. Inspect the current image before choosing settings.
 
 High-quality exports can process the full RAW before resizing. The CLI allows up to 30 minutes for exports, previews, mask and pixel renders, and model jobs. A client can impose a shorter deadline. Work in a separate `DT_HOME` for an independent queue.
 
@@ -136,14 +156,14 @@ The desktop is optional. `dt gui` opens the matching build on the private catalo
 
 ## MCP
 
-For Codex, register the command with `codex mcp add dt -- "$HOME/.local/bin/dt" mcp`. Disconnect with `codex mcp remove dt`. Other clients can run the absolute path to `dt` with args `["mcp"]`. The transport is stdio. Use a trusted client with access to local files. Tool results can contain photos and metadata.
+For Codex, register the command with `codex mcp add dt -- "$HOME/.local/bin/dt" mcp`. Disconnect with `codex mcp remove dt`. Other clients can run the absolute path to `dt` with args `["mcp"]`. The transport is stdio. Use a trusted client with access to local files. Tool results can contain previews and metadata.
 
 | Tool | Use |
 | --- | --- |
-| `dt_open` | Supply an absolute `path` and keep the returned `imgid`. |
-| `dt_help` | List all actions with `{}`, filter with `{"scope":"catalog"}` or `{"scope":"photo"}`, or pass `action` for details. |
+| `dt_open` | Supply an absolute photo or video `path` and keep the returned `imgid`. |
+| `dt_help` | List actions, filter by `scope` (video, photo, catalog) or pass `action` for details. |
 | `dt_call` | Run an action with `imgid`, `action` and `params`. Omit the top-level ID for catalog actions. |
-| `dt_preview` | Get a JPEG and view geometry inline. Supports zoom, masks, diagnostics, soft proofing and previous steps. |
+| `dt_preview` | Get a JPEG inline. See video frames, comparisons and previous steps, or inspect photo masks, zoom and diagnostics. |
 
 A one-pixel adjustment through `dt_call` looks like this.
 
@@ -155,7 +175,7 @@ The CLI and MCP share a worker and catalog by default. MCP calls leave the CLI s
 
 ## Development and verification
 
-Run `make engine build` and use `./dt` for source work. `DT_ENGINE` overrides the path to the patched darktable-api. `make test` runs Go tests. Setting `DT_TEST_BIN` and `DT_TEST_RAW` adds CLI and MCP integration checks. The [verification guide](docs/darkroom-parity.md#reproduce-or-extend-the-audit) covers independent renders and workflow tests in disposable libraries.
+Run `make engine build` and use `./dt` for source work. `DT_ENGINE` overrides the path to the patched darktable-api. `make test` runs Go tests. Set `DT_TEST_BIN` for the [video integration checks](docs/video.md#verification) and add `DT_TEST_RAW` for [photo verification](docs/darkroom-parity.md#reproduce-or-extend-the-audit). Both use disposable libraries.
 
 The [pinned source](https://github.com/mmcc-xx/darktable/tree/92a234c5a612ceb69fc404d6d30629ddfd9fcadd) and [native patches](engine) use darktable's [GPL-3.0-or-later terms](engine/LICENSE). The [Go MCP SDK](https://github.com/modelcontextprotocol/go-sdk) handles the protocol.
 

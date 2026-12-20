@@ -36,7 +36,7 @@ func local() (workspace, error) {
 	return workspace{abs}, err
 }
 func (w workspace) path(name string) string { return filepath.Join(w.dir, name) }
-func binary() (string, error) {
+func engineBinary() (string, error) {
 	if path := os.Getenv("DT_ENGINE"); path != "" {
 		return filepath.Abs(path)
 	}
@@ -121,6 +121,32 @@ func (w workspace) workerBusy() (bool, error) {
 	return false, err
 }
 
+// The caller holds this workspace's lock, so no new session can race shutdown.
+func (w workspace) stopWorker(ctx context.Context) error {
+	e, err := w.connect(ctx, false)
+	if err != nil || e == nil {
+		return err
+	}
+	stop := context.AfterFunc(ctx, func() { e.conn.Close() })
+	_, err = e.call("shutdown", nil)
+	stop()
+	e.conn.Close()
+	if err != nil {
+		return err
+	}
+	for {
+		busy, err := w.workerBusy()
+		if err != nil || !busy {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
 func (w workspace) connect(ctx context.Context, start bool) (*engine, error) {
 	socket := w.path("api.sock")
 	if len(socket) > 102 {
@@ -150,7 +176,7 @@ func (w workspace) connect(ctx context.Context, start bool) (*engine, error) {
 		if !start {
 			return nil, nil
 		}
-		bin, err := binary()
+		bin, err := engineBinary()
 		if err != nil {
 			return nil, err
 		}
@@ -230,7 +256,7 @@ func (e *engine) call(method string, p object) (object, error) {
 func (w workspace) selected() (int, error) {
 	b, err := os.ReadFile(w.path("current"))
 	if err != nil {
-		return 0, errors.New("no selected photo. Run dt open FILE or use dt --id N")
+		return 0, errors.New("no selection. Run dt open FILE or use dt --id N")
 	}
 	return strconv.Atoi(strings.TrimSpace(string(b)))
 }

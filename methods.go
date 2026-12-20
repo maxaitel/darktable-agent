@@ -14,6 +14,7 @@ const (
 	catalog scope = iota
 	view
 	edit
+	videoOnly
 )
 
 type method struct {
@@ -25,12 +26,13 @@ const op = "operation instance"
 
 var methods = map[string]method{
 	"import":           {catalog, "paths recursive", "Index files or folders by reference, without selecting them. paths is a JSON array. Inspect imported, failed and skipped."},
-	"open":             {catalog, "path", "Import a single photo in place. Returns imgid. Only CLI open changes the CLI selection."},
-	"preview":          {view, "width height quality zoom center_x center_y history_end uncropped show_mask diagnostic proof path", "JPEG preview. width and height bound the output. The reply includes actual dimensions, full_width, full_height and scale. diagnostic={operation,view,...} from module_get. proof={profile,intent,bpc,gamut}, profile from asset_list operation=colorout or ICC path. intent=relative, absolute, perceptual or saturation. zoom 1 is 100%, center_x/y are fractions. show_mask={operation,instance} shows yellow mask coverage. Add channel e.g. R_in or g_out to show a channel. history_end previews an earlier step. MCP returns pixels inline."},
+	"open":             {catalog, "path", "Open a photo or video by reference. Returns imgid. Only CLI open changes the CLI selection."},
+	"video_grade":      {videoOnly, "input " + videoControls + " from clear", "Set absolute clip-wide controls directly, e.g. {\"exposure\":0.2,\"warmth\":8}. Exposure in stops (-6..6). Warmth (+amber), tint (+magenta), contrast, saturation, vibrance, shadows and highlights are -100..100, neutral 0. Fade 0..100 lifts black. Split tone with shadow_hue or highlight_hue (degrees) and matching shadow_chroma or highlight_chroma (0..100). Omitted controls stay unchanged. clear=true starts over. from=video imgid copies a look without its input conversion. Override input only if needed: auto, rec709, clog3 (BT.709), clog3_cinema, clog3_2020, hlg or pq. Output is SDR Rec.709."},
+	"preview":          {view, "width height quality zoom center_x center_y history_end uncropped show_mask diagnostic proof path " + videoPreviewKeys, "For video, omit time for a contact sheet, give time in seconds or times=[...], compare=true for source and grade, or original=true to bypass the grade. For photos, JPEG preview. width and height bound the output. The reply includes actual dimensions, full_width, full_height and scale. diagnostic={operation,view,...} from module_get. proof={profile,intent,bpc,gamut}, profile from asset_list operation=colorout or ICC path. intent=relative, absolute, perceptual or saturation. zoom 1 is 100%, center_x/y are fractions. show_mask={operation,instance} shows yellow mask coverage. Add channel e.g. R_in or g_out to show a channel. history_end previews an earlier step. MCP returns pixels inline."},
 	"restore":          {view, "task path preview x y width height input_size strength scale bpp profile compression preserve_gamut mark", "Native neural restore using an active local model. task=rawdenoise writes DNG, denoise or upscale writes TIFF. strength=0..100, scale=2 or 4 for upscale. TIFF bpp=8/16/32, profile defaults to working, compression=off/deflate/predictor. preserve_gamut for RGB, mark for DNG. To inspect a patch use preview=before, after or both with x,y image fractions and width/height. input_size limits RGB preview input. CLI preview path is JPEG, MCP preview is inline. Open the output separately to edit it."},
 	"models":           {catalog, "remote download path activate remove", "Optional local neural models for mask and restore. List installed and bundled models offline. remote=true lists additional official releases. Supply one model ID for download (verified), activate, or remove (deletes the private copy), or path to a trusted .dtmodel."},
 	"export_formats":   {catalog, "", "Installed output formats, depths, mask layers and codec options. For metadata objects, omitted flags are off. Supported flags are exif, metadata, geotag, tags, hierarchical_tags, history, private_tags, synonyms and omit_hierarchy. fields maps Exif.*, Iptc.*, Xmp.* names to variable expressions."},
-	"export":           {view, "path quality bpp max_width max_height high_quality upscale style style_append profile intent metadata masks codec dpi", "Write a new file, extension sets format. See export_formats for bpp, codec object, masks and metadata. metadata=default, none, all or selected flags. profile=module (default), RGB name from asset_list operation=colorout or ICC path. intent=perceptual, relative, saturation or absolute."},
+	"export":           {view, "path quality bpp max_width max_height high_quality upscale style style_append profile intent metadata masks codec dpi audio", "Video: .mov 10-bit ProRes 422, .mp4 H.264 (optional quality 1..100), or .cube 65³ LUT for the original. Movies preserve size and audio unless max_width/max_height or audio=aac is specified. Photo: write a new file, extension sets format. See export_formats for bpp, codec object, masks and metadata. metadata=default, none, all or selected flags. profile=module (default), RGB name from asset_list operation=colorout or ICC path. intent=perceptual, relative, saturation or absolute."},
 	"module_list":      {view, "all", "In pipeline order. Use all=true to find inactive modules."},
 	"module_get":       {view, op + " raw fields", "Read values, display units, types, ranges, modes and actions. active_when explains a dormant control. fields accepts a name, comma-separated names or an array to narrow output. raw=true includes the native parameter record."},
 	"asset_list":       {view, op + " resolve refresh camera lens maker all limit offset path", "Omit all options to check this edit’s assets and see missing resources. By operation, list colorin camera, input and working profiles or colorout output and histogram profiles. Read temperature Kelvin, tint, presets and tunings, denoiseprofile ISO coefficients or lens corrections. Lensfun cameras and lenses can be filtered by camera, maker, lens, offset and limit. all=true ignores mount. List spektrafilm data and stocks. Find built-in or staged watermark and lut3d files and verify the current selection. resolve=true returns expanded watermark SVG. refresh=true reloads resources. Pass path to inspect a .gmz collection."},
@@ -123,7 +125,7 @@ var methods = map[string]method{
 	"save":             {view, "", "Save pending edits to the isolated catalog. Successful edits already autosave."},
 }
 
-const photoScope = "Photo actions use the selected photo or --id N. MCP requires imgid."
+const photoScope = "Use the current selection or --id N. MCP requires imgid."
 const catalogScope = "Catalog actions omit --id and the top-level MCP imgid."
 
 func describe(name string) (string, error) {
@@ -141,6 +143,12 @@ func describeActions(name string, restricted bool) (string, error) {
 			}
 		}
 	}
+	if name == "video" {
+		return videoHelp, nil
+	}
+	if name == "video_status" {
+		return "MCP only. Wait for a long movie export with its imgid and job number. Repeat while state=rendering. Set cancel=true to stop it.", nil
+	}
 	if name != "" && name != "photo" && name != "catalog" {
 		m, ok := methods[name]
 		if !ok {
@@ -149,6 +157,8 @@ func describeActions(name string, restricted bool) (string, error) {
 		target := photoScope
 		if m.scope == catalog {
 			target = catalogScope
+		} else if m.scope == videoOnly {
+			target = "Use the selected clip or --id N. MCP requires the video imgid."
 		}
 		return strings.TrimSpace(name+" "+m.keys) + "\n" + m.description + "\n" + target, nil
 	}
@@ -164,7 +174,9 @@ func describeActions(name string, restricted bool) (string, error) {
 	for _, name := range names {
 		m := methods[name]
 		line := strings.TrimSpace(name + " " + m.keys)
-		if m.scope == catalog {
+		if m.scope == videoOnly {
+			continue
+		} else if m.scope == catalog {
 			library = append(library, line)
 		} else {
 			photo = append(photo, line)
@@ -176,5 +188,5 @@ func describeActions(name string, restricted bool) (string, error) {
 	if name == "catalog" {
 		return strings.Join(library, "\n"), nil
 	}
-	return strings.Join(photo, "\n") + "\n\n" + strings.Join(library, "\n"), nil
+	return videoHelp + "\n\n" + strings.Join(photo, "\n") + "\n\n" + strings.Join(library, "\n"), nil
 }

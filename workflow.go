@@ -19,10 +19,13 @@ func checkTargets(r request) error {
 			return errors.New("supply imgids as an array of image IDs")
 		}
 		for _, id := range ids {
-			if !whole(id, 1) {
+			if !whole(id, 1) || whole(id, videoIDBase) {
 				return fmt.Errorf("invalid image ID %v", id)
 			}
 		}
+	}
+	if r.action == "history_paste" && whole(p["from"], videoIDBase) {
+		return errors.New("use video_grade from=... to copy a video grade")
 	}
 	if r.action == "history_paste" || r.action == "style_create" {
 		if modules, ok := p["modules"]; ok {

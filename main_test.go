@@ -103,6 +103,8 @@ func TestPublicDirectory(t *testing.T) {
 		scope := photoScope
 		if m.scope == catalog {
 			scope = catalogScope
+		} else if m.scope == videoOnly {
+			scope = "video imgid"
 		}
 		if err != nil || !strings.Contains(help, scope) || !strings.Contains(list, strings.TrimSpace(action+" "+m.keys)) {
 			t.Errorf("missing help for %s", action)
@@ -125,7 +127,7 @@ func TestPublicDirectory(t *testing.T) {
 }
 
 func TestGradingScope(t *testing.T) {
-	for _, args := range [][]string{{"mcp", "--grade"}, {"mcp", "--grade", "0"}, {"mcp", "--grade", "-1"}, {"mcp", "--grade", "text"}} {
+	for _, args := range [][]string{{"mcp", "--grade"}, {"mcp", "--grade", "0"}, {"mcp", "--grade", "-1"}, {"mcp", "--grade", "text"}, {"mcp", "--grade", fmt.Sprint(videoIDBase)}} {
 		if run(args) == nil {
 			t.Fatal("invalid grading mode was accepted")
 		}
@@ -159,6 +161,8 @@ func TestGradingScope(t *testing.T) {
 		{"dt_call", object{"imgid": 8, "action": "module_list"}},
 		{"dt_call", object{"imgid": 7, "action": "image_info"}},
 		{"dt_call", object{"imgid": 7, "action": "export"}},
+		{"dt_call", object{"imgid": 7, "action": "video_grade"}},
+		{"dt_call", object{"imgid": 7, "action": "video_status"}},
 		{"dt_call", object{"imgid": 7, "action": "images_list"}},
 		{"dt_preview", object{"imgid": 8}},
 	} {

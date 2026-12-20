@@ -18,6 +18,9 @@ const usage = `dt · local darktable editing for agents
 
   dt open FILE                            import in place and select
   dt preview FILE.jpg [width=1200]         see the current edit
+  dt preview FILE.jpg time=2 compare=true  compare source and grade at 2 seconds
+  dt video_grade warmth=8 exposure=0.2     set clip-wide adjustments
+  dt export FILE.mov | FILE.mp4 | FILE.cube  ProRes, H.264 or a Resolve LUT
   dt get MODULE[:INSTANCE]                 inspect fields, ranges and enums
   dt set MODULE[:INSTANCE] FIELD=VALUE ... apply absolute settings
   dt module_list all=true                  list modules in processing order
@@ -32,7 +35,7 @@ const usage = `dt · local darktable editing for agents
   dt uninstall                             remove the installation, keep edits
   dt mcp                                   serve MCP on stdio
 
-  dt help [ACTION | photo | catalog]       action list or argument guide
+  dt help [ACTION | video | photo | catalog]  action list or argument guide
   dt [--id N] ACTION [KEY=VALUE ... | JSON | @file.json | -]
 
 Example
@@ -234,7 +237,7 @@ func run(args []string) error {
 				return errors.New("usage: dt mcp [--grade IMAGE_ID]")
 			}
 			id, err = strconv.Atoi(args[2])
-			if err != nil || id < 1 || !whole(id, 1) {
+			if err != nil || id < 1 || id >= videoIDBase {
 				return errors.New("invalid grading image ID")
 			}
 		}

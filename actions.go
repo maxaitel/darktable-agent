@@ -24,7 +24,7 @@ type result struct {
 	image []byte
 }
 
-func (w workspace) run(ctx context.Context, r request) (result, error) {
+func (w workspace) run(parent context.Context, r request) (result, error) {
 	timeout := 4 * time.Minute
 	// Even a small high-quality export can convolve the whole sensor frame
 	// before resizing. A shorter caller deadline still takes precedence.
@@ -33,7 +33,7 @@ func (w workspace) run(ctx context.Context, r request) (result, error) {
 		"models", "mask_ai", "restore":
 		timeout = 30 * time.Minute
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	m, ok := methods[r.action]
 	admin := r.action == "stop" || r.action == "gui"
@@ -81,45 +81,66 @@ func (w workspace) run(ctx context.Context, r request) (result, error) {
 	if err != nil {
 		return result{}, err
 	}
-	defer lock.Close()
+	defer func() {
+		if lock != nil {
+			lock.Close()
+		}
+	}()
 	if m.scope != catalog && r.id == 0 {
 		r.id, err = w.selected()
 		if err != nil {
 			return result{}, err
 		}
 	}
-	e, err := w.connect(ctx, !admin)
-	if err != nil {
-		return result{}, err
+	if path, _ := r.args["path"].(string); r.action == "open" && videoPath(path) {
+		return w.openVideo(ctx, r)
 	}
-	if e != nil {
-		defer e.conn.Close()
-		stop := context.AfterFunc(ctx, func() { e.conn.Close() })
-		defer stop()
+	if r.id >= videoIDBase {
+		clip, err := w.readVideo(r.id)
+		if err != nil {
+			return result{}, fmt.Errorf("open the clip first: %w", err)
+		}
+		if r.action != "preview" && r.action != "export" {
+			return w.editVideo(clip, r)
+		}
+		// A long encode should not block edits on this or another file.
+		lock.Close()
+		lock = nil
+		if r.action == "preview" {
+			return w.videoPreview(ctx, clip, r)
+		}
+		return w.videoExport(parent, clip, r.args)
 	}
-	if admin {
-		if e != nil {
-			if _, err = e.call("shutdown", nil); err != nil {
-				return result{}, err
-			}
-			e.conn.Close()
-			for {
-				busy, check := w.workerBusy()
-				if check != nil {
-					return result{}, check
-				}
-				if !busy {
-					break
-				}
-				select {
-				case <-ctx.Done():
-					return result{}, ctx.Err()
-				case <-time.After(50 * time.Millisecond):
-				}
+	if m.scope == videoOnly {
+		return result{}, errors.New("use a video imgid from open")
+	}
+	if r.action == "preview" || r.action == "export" {
+		for _, key := range strings.Fields(videoPreviewKeys + " audio") {
+			if _, ok := r.args[key]; ok {
+				return result{}, fmt.Errorf("%s only applies to video", key)
 			}
 		}
+	}
+	if admin {
+		if err := w.stopWorker(ctx); err != nil {
+			return result{}, err
+		}
+		vw := w.lutWorkspace()
+		if _, err := os.Stat(vw.dir); err == nil {
+			videoLock, err := vw.lock(ctx)
+			if err != nil {
+				return result{}, err
+			}
+			err = vw.stopWorker(ctx)
+			videoLock.Close()
+			if err != nil {
+				return result{}, err
+			}
+		} else if !os.IsNotExist(err) {
+			return result{}, err
+		}
 		if r.action == "gui" {
-			bin, err := binary()
+			bin, err := engineBinary()
 			if err != nil {
 				return result{}, err
 			}
@@ -135,6 +156,13 @@ func (w workspace) run(ctx context.Context, r request) (result, error) {
 		}
 		return result{data: object{"stopped": true}}, nil
 	}
+	e, err := w.connect(ctx, true)
+	if err != nil {
+		return result{}, err
+	}
+	defer e.conn.Close()
+	stop := context.AfterFunc(ctx, func() { e.conn.Close() })
+	defer stop()
 	if r.action == "models" {
 		for k, v := range r.args {
 			if k == "remote" {
@@ -162,7 +190,7 @@ func (w workspace) run(ctx context.Context, r request) (result, error) {
 	if r.action == "open" {
 		path, _ := r.args["path"].(string)
 		if path == "" {
-			return result{}, errors.New("open needs a photo path")
+			return result{}, errors.New("open needs a photo or video path")
 		}
 		r.id, err = e.importOne(path)
 		if err != nil {
