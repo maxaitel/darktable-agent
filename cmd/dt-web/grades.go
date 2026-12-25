@@ -47,10 +47,24 @@ func (s *server) finishGrade(ctx context.Context, p *photo, before []byte, previ
 	}
 	if bytes.Equal(before, after) {
 		p.CurrentGrade = previous
-	} else if err := s.snapshot(ctx, p, prompt, false); err != nil {
+		return s.save(*p)
+	}
+	if err := s.snapshot(ctx, p, prompt, false); err != nil {
 		return err
 	}
-	return s.save(*p)
+	return s.saveEdit(*p)
+}
+
+// Only publish work for an immutable, durably saved edit. Rendering it
+// belongs to the server, independent of the turn or the requesting tab.
+func (s *server) saveEdit(p photo) error {
+	if err := s.save(p); err != nil {
+		return err
+	}
+	if p.CurrentGrade != nil && s.queue != nil {
+		s.queue.enqueueJPEG(p)
+	}
+	return nil
 }
 
 func (s *server) currentPreview(ctx context.Context, p photo) ([]byte, error) {

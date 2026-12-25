@@ -140,10 +140,9 @@ func (q *queue) savedRun(j *job) any {
 func (s *server) watchJob(w http.ResponseWriter, r *http.Request, p photo) {
 	q := s.queue
 	q.mu.Lock()
-	f := q.live
-	j := q.jobs[p.ID]
-	if j.ID != q.current || j.ID != r.URL.Query().Get("jobId") {
-		f = nil
+	var f *feed
+	if j := q.jobs[p.ID]; j.ID == r.URL.Query().Get("jobId") {
+		f = q.running[j.ID].live
 	}
 	q.mu.Unlock()
 	if f == nil {

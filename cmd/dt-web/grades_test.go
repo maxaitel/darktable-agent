@@ -71,7 +71,7 @@ func TestGradeSelection(t *testing.T) {
 	result(t, f.request(post(route+"/turns", `{"grade":7}`)), 400)
 	result(t, f.request(post(route+"/edits", `{"action":"undo","grade":-1}`)), 400)
 
-	done := f.request(httptest.NewRequest("GET", "http://localhost"+route+"/preview?grade=0", nil))
+	done := f.request(httptest.NewRequest("GET", "http://localhost"+route+"/preview?grade=0&size=640", nil))
 	f.preview(t, 8, "original")
 	if got := result(t, done, 200); got != "original" {
 		t.Fatal(got)

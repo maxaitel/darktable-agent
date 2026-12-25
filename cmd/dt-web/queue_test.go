@@ -102,6 +102,9 @@ func TestImportReplayAndRecovery(t *testing.T) {
 	if j := q.job(id); j.Status != "completed" || !j.Unseen || *j.Result != 1 {
 		t.Fatalf("duplicate after restart: %+v", j)
 	}
+	if !q.rendering(p) {
+		t.Fatal("missed cache fill after recovering a committed grade")
+	}
 }
 
 func TestDetachedGrade(t *testing.T) {
@@ -135,8 +138,9 @@ echo '{"type":"turn.completed"}'
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+	q.workers.Wait()
 	p, _ := f.s.load(photoID)
-	if p.Thread != "fresh" || len(p.Grades) != 2 || !q.job(photoID).Unseen {
+	if p.Thread != "fresh" || len(p.Grades) != 2 || !q.job(photoID).Unseen || !q.rendering(p) {
 		t.Fatal(p, q.job(photoID))
 	}
 	run := result(t, f.request(httptest.NewRequest("GET", "http://localhost"+route+"/run", nil)), 200)
@@ -275,4 +279,120 @@ func TestWorkerIssuesAreSafe(t *testing.T) {
 			t.Fatalf("unexpected worker error %v", err)
 		}
 	}
+}
+
+// Hold each turn at its initial preview. No external model, timing sleeps or
+// assumed ordering of the worker goroutines are needed.
+func TestParallelGrades(t *testing.T) {
+	t.Setenv("DT_GRADE_CONCURRENCY", "2")
+	f := newFixture(t)
+	ctx, stop := context.WithCancel(context.Background())
+	if err := f.s.startQueue(ctx); err != nil {
+		stop()
+		t.Fatal(err)
+	}
+	q := f.s.queue
+	t.Cleanup(func() { stop(); q.workers.Wait() })
+	add := func(id int, follow bool) job {
+		t.Helper()
+		p := photo{ID: strings.Repeat(string(rune('a'+id)), 26), ImageID: id, Grades: []grade{{ImageID: 10 + id}}}
+		base := 0
+		p.CurrentGrade = &base
+		if follow {
+			p.Grades = append(p.Grades, grade{ImageID: 20 + id})
+		}
+		if err := f.s.save(p); err != nil {
+			t.Fatal(err)
+		}
+		resp := result(t, f.request(post("/api/photos/"+p.ID+"/jobs", `{"grade":0}`)), 202)
+		var j job
+		if err := json.Unmarshal([]byte(resp), &j); err != nil {
+			t.Fatal(err)
+		}
+		return j
+	}
+	started := func(ids ...int) {
+		t.Helper()
+		waiting := map[int]bool{}
+		for _, id := range ids {
+			waiting[id] = true
+		}
+		for range ids {
+			call := f.read(t, "mcpServer/tool/call")
+			var request struct {
+				Tool      string
+				Arguments struct{ ImgID int }
+			}
+			if json.Unmarshal(call.Params, &request) != nil || request.Tool != "dt_preview" || !waiting[request.Arguments.ImgID] {
+				t.Fatalf("unexpected grade: %s", call.Params)
+			}
+			delete(waiting, request.Arguments.ImgID)
+		}
+	}
+	cancel := func(j job, status int) {
+		t.Helper()
+		result(t, f.request(post("/api/photos/"+j.PhotoID+"/cancel?jobId="+j.ID, "{}")), status)
+	}
+	a := add(1, false)
+	started(1)
+	b := add(2, false)
+	started(2)
+	c := add(3, false)
+	d := add(4, true)
+	e := add(5, true)
+	started(4, 5)
+	if q.job(c.PhotoID).Status != "queued" || q.next("queued").ID != "" {
+		t.Fatal("exceeded the batch limit")
+	}
+	// A job ID belonging to a different photo cannot observe or cancel it.
+	wrong := job{ID: a.ID, PhotoID: b.PhotoID}
+	cancel(wrong, 409)
+	watch := func(j job) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest("GET", "http://localhost/api/photos/"+j.PhotoID+"/events?jobId="+j.ID, nil)
+		ctx, cancel := context.WithCancel(req.Context())
+		defer cancel()
+		w := &cancelAfterFlush{ResponseRecorder: httptest.NewRecorder(), cancel: cancel}
+		f.h.ServeHTTP(w, req.WithContext(ctx))
+		return w.ResponseRecorder
+	}
+	if got := watch(wrong); got.Code != 204 || got.Body.Len() != 0 {
+		t.Fatal("observed another job")
+	}
+	for _, j := range []job{a, b, d, e} {
+		if got := watch(j); got.Code != 200 || !strings.Contains(got.Body.String(), j.ID) {
+			t.Fatal("missing job-specific activity", got.Body.String())
+		}
+	}
+	cancel(a, 202)
+	started(3)
+	if q.job(a.PhotoID).Status != "cancelled" {
+		t.Fatal("cancel failed to release the batch slot")
+	}
+	for _, j := range []job{b, c, d, e} {
+		if got := q.job(j.PhotoID); got.Status != "running" || got.Attempts != 1 {
+			t.Fatalf("sibling interrupted or restarted: %+v", got)
+		}
+	}
+	stop()
+	q.workers.Wait()
+	q = pausedQueue(t, f)
+	for _, j := range []job{b, c, d, e} {
+		if got := q.job(j.PhotoID); got.Status != "queued" || got.followUp() != j.followUp() {
+			t.Fatalf("lost grade or priority during recovery: %+v", got)
+		}
+	}
+	if !q.next("queued").followUp() {
+		t.Fatal("follow-up stuck behind the batch after restart")
+	}
+}
+
+type cancelAfterFlush struct {
+	*httptest.ResponseRecorder
+	cancel context.CancelFunc
+}
+
+func (w *cancelAfterFlush) Flush() {
+	w.ResponseRecorder.Flush()
+	w.cancel()
 }

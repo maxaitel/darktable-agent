@@ -22,6 +22,7 @@ export type Photo = {
   height: number
   grades: { imgid: number; prompt?: string }[]
   currentGrade: number | null
+  rendering?: boolean
   createdAt: number
   updatedAt?: number
   threadId?: string
@@ -61,14 +62,18 @@ export type Update =
 export type Upload = { file: File; offset: number; id?: string; chunkSize?: number; accepted?: boolean }
 
 export const isBusy = (p: Photo) => !!p.job && ['importing', 'queued', 'running'].includes(p.job.status)
+export const inProgress = (p: Photo) => isBusy(p) || !!p.rendering
 export const photoURL = (id: string) => '/api/photos/' + encodeURIComponent(id)
 export const gradeLabel = (n: number | null | 'live') =>
   n === 'live' ? 'Live' : n === null ? 'Current' : n === 0 ? 'Base' : 'Grade ' + n
-export const query = (n: number | null) => (n == null ? '' : '&grade=' + n)
-export function thumbnail(photo: Photo) {
+// Omit size so the browser gets the same file as Export JPEG.
+export function imageURL(p: Photo, grade: number | null, retry = 0) {
+  const version = grade === null ? 'v=' + (p.updatedAt ?? 0) : 'grade=' + grade
+  return photoURL(p.id) + '/preview?' + version + (retry ? '&retry=' + retry : '')
+}
+export function libraryImage(photo: Photo) {
   const grade = photo.currentGrade ?? (isBusy(photo) ? (photo.job?.grade ?? 0) : null)
-  const version = grade == null ? '&v=' + (photo.updatedAt ?? 0) : query(grade)
-  return photoURL(photo.id) + '/preview?size=640' + version
+  return imageURL(photo, grade)
 }
 export const message = (e: unknown) => (e instanceof Error ? e.message : 'An error occurred.')
 
@@ -99,6 +104,32 @@ export async function library(tag: string) {
 export async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
   return (await checked(path, { signal })).json()
 }
+
+// The grid only fetches thumbnails. Decode the full JPEG on an explicit
+// copy, preserving its pixel dimensions in the clipboard's PNG format.
+async function clipboardPNG(url: string) {
+  const image = await createImageBitmap(await (await checked(url)).blob())
+  const canvas = document.createElement('canvas')
+  canvas.width = image.width
+  canvas.height = image.height
+  try {
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw Error('Cannot decode image.')
+    ctx.drawImage(image, 0, 0)
+    return await new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(Error('Cannot copy image.'))), 'image/png'),
+    )
+  } finally {
+    image.close()
+    canvas.width = canvas.height = 0
+  }
+}
+
+export async function copyImage(url: string) {
+  // Start the write within the user gesture, before awaiting the fetch.
+  await navigator.clipboard.write([new ClipboardItem({ 'image/png': clipboardPNG(url) })])
+}
+
 export async function post<T = unknown>(path: string, data: unknown = {}): Promise<T> {
   return (
     await checked(path, {

@@ -13,8 +13,7 @@ import (
 	"time"
 )
 
-// A single writer per catalog keeps slider changes and multi-step agent edits
-// from interleaving. Previews, cancel and account status stay available.
+// Legacy foreground turns share the app-server notification stream.
 type stream struct {
 	photo, thread, turn string
 	events              chan event
@@ -164,6 +163,11 @@ func brief(text string, first bool) string {
 }
 
 func (s *server) turn(w http.ResponseWriter, r *http.Request, p photo) {
+	if !s.foreground.TryLock() {
+		fail(w, 409, "a foreground turn is in progress")
+		return
+	}
+	defer s.foreground.Unlock()
 	var input struct {
 		Prompt   string
 		Grade    *int

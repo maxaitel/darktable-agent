@@ -35,11 +35,12 @@ type server struct {
 	c                   *codex
 	work, state         string
 	mu                  sync.Mutex
-	change              sync.Mutex
+	writers             sync.Map // photo IDs with a foreground write in progress
+	foreground          sync.Mutex
 	active              *stream
 	loginID, loginError string
 	queue               *queue
-	thumbnails          singleflight.Group
+	renders             singleflight.Group
 	headless            bool
 	revision            atomic.Uint64
 }

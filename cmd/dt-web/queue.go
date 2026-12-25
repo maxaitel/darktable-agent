@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,9 +38,14 @@ func (j job) active() bool {
 	return j.Status == "queued" || j.Status == "importing" || j.Status == "running"
 }
 
+// Before includes Base. Refining an existing edit is interactive work,
+// even when starting over from Base. The count survives queue recovery.
+func (j job) followUp() bool { return j.Before > 1 }
+
 type libraryPhoto struct {
 	photo
-	Job *job `json:"job,omitempty"`
+	Job       *job `json:"job,omitempty"`
+	Rendering bool `json:"rendering,omitempty"`
 }
 
 // A cancelled or failed job can predate the first model call. Its state
@@ -59,7 +65,7 @@ func (s *server) entry(p photo) libraryPhoto {
 		p.Thread = ""
 		p.LastRun = nil
 	}
-	return libraryPhoto{p, j}
+	return libraryPhoto{photo: p, Job: j, Rendering: s.queue.rendering(p)}
 }
 
 type queue struct {
@@ -69,9 +75,16 @@ type queue struct {
 	jobs           map[string]job
 	imports, ready chan struct{}
 	workers        sync.WaitGroup
-	cancel         context.CancelFunc
-	current        string
-	live           *feed
+	batchLimit     int
+	running        map[string]activeGrade // keyed by job ID
+	warm           chan struct{}
+	pendingJPEGs   []gradeImage
+	warming        map[gradeImage]bool
+}
+
+type activeGrade struct {
+	cancel context.CancelFunc
+	live   *feed
 }
 
 func (q *queue) job(pid string) *job {
@@ -90,7 +103,19 @@ func (q *queue) job(pid string) *job {
 func (q *queue) active(pid string) bool { j := q.job(pid); return j != nil && j.active() }
 
 func (s *server) startQueue(ctx context.Context) error {
-	q := &queue{s: s, dir: filepath.Join(s.state, "jobs"), jobs: make(map[string]job), imports: make(chan struct{}, 1), ready: make(chan struct{}, 1)}
+	limit := 3
+	if value := os.Getenv("DT_GRADE_CONCURRENCY"); value != "" {
+		var err error
+		if limit, err = strconv.Atoi(value); err != nil || limit < 1 {
+			return errors.New("DT_GRADE_CONCURRENCY must be a positive integer")
+		}
+	}
+	q := &queue{
+		s: s, dir: filepath.Join(s.state, "jobs"), jobs: make(map[string]job),
+		imports: make(chan struct{}, 1), ready: make(chan struct{}, 1),
+		batchLimit: limit, running: make(map[string]activeGrade),
+		warm: make(chan struct{}, 1), warming: make(map[gradeImage]bool),
+	}
 	s.queue = q
 	incoming := filepath.Join(s.work, ".incoming")
 	for _, dir := range []string{incoming, q.dir} {
@@ -159,6 +184,10 @@ func (s *server) startQueue(ctx context.Context) error {
 		} else {
 			q.jobs[pid] = j
 		}
+		// Recover a cache fill interrupted after the grade was committed.
+		if j.Status == "completed" {
+			q.enqueueJPEG(p)
+		}
 	}
 	q.workers.Go(func() {
 		t := time.NewTicker(time.Hour)
@@ -176,6 +205,7 @@ func (s *server) startQueue(ctx context.Context) error {
 	})
 	q.workers.Go(func() { q.loop(ctx, "importing", q.imports) })
 	q.workers.Go(func() { q.loop(ctx, "queued", q.ready) })
+	q.workers.Go(func() { q.warmJPEGs(ctx) })
 	return nil
 }
 
@@ -188,13 +218,14 @@ func (q *queue) save(j job) error {
 	if err = replaceFile(filepath.Join(q.dir, j.PhotoID+".json"), b); err != nil {
 		return err
 	}
+	prev := q.jobs[j.PhotoID]
 	q.jobs[j.PhotoID] = j
 	q.s.revision.Add(1)
 	var wake chan struct{}
-	switch j.Status {
-	case "importing":
+	switch {
+	case j.Status == "importing":
 		wake = q.imports
-	case "queued":
+	case j.Status == "queued" || prev.Status == "running":
 		wake = q.ready
 	}
 	select {
@@ -270,8 +301,8 @@ func (s *server) cancelJob(w http.ResponseWriter, r *http.Request, p photo) {
 		fail(w, 409, "The grade already ended.")
 		return
 	}
-	if q.current == j.ID && q.cancel != nil {
-		q.cancel()
+	if run, ok := q.running[j.ID]; ok {
+		run.cancel()
 	} else {
 		j.Status = "cancelled"
 		j.FinishedAt = time.Now().UnixMilli()
@@ -283,18 +314,40 @@ func (s *server) cancelJob(w http.ResponseWriter, r *http.Request, p photo) {
 	respond(w, 202, object{})
 }
 
-// Imports run independently of model turns. All calls use explicit image IDs.
-// A slow model must not hold the upload open or delay importing the next shot.
+// One dispatcher claims each job before launching its turn. Full batch
+// slots never prevent a follow-up from starting, or delay imports.
+func (q *queue) next(status string) job {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var batch, follow job
+	busy := 0
+	for _, j := range q.jobs {
+		if j.Status == "running" && !j.followUp() {
+			busy++
+		}
+		if j.Status != status {
+			continue
+		}
+		next := &batch
+		if j.followUp() {
+			next = &follow
+		}
+		if next.ID == "" || j.CreatedAt < next.CreatedAt || j.CreatedAt == next.CreatedAt && j.ID < next.ID {
+			*next = j
+		}
+	}
+	if follow.ID != "" {
+		return follow
+	}
+	if status == "queued" && busy >= q.batchLimit {
+		return job{}
+	}
+	return batch
+}
+
 func (q *queue) loop(ctx context.Context, status string, wake chan struct{}) {
 	for ctx.Err() == nil {
-		q.mu.Lock()
-		var next job
-		for _, j := range q.jobs {
-			if j.Status == status && (next.ID == "" || next.CreatedAt > j.CreatedAt || next.CreatedAt == j.CreatedAt && next.ID > j.ID) {
-				next = j
-			}
-		}
-		q.mu.Unlock()
+		next := q.next(status)
 		if next.ID == "" {
 			select {
 			case <-ctx.Done():
@@ -346,30 +399,33 @@ func (q *queue) process(parent context.Context, j job) error {
 		}
 		return q.save(j)
 	}
-	ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
-	defer cancel()
 	q.mu.Lock()
-	if cur := q.jobs[p.ID]; cur.ID != j.ID || cur.Status != j.Status {
-		q.mu.Unlock()
+	defer q.mu.Unlock()
+	if cur := q.jobs[p.ID]; cur.ID != j.ID || cur.Status != "queued" || parent.Err() != nil {
 		return nil
 	}
 	j.Status = "running"
 	j.StartedAt = time.Now().UnixMilli()
 	j.Attempts++
 	if err := q.save(j); err != nil {
-		q.mu.Unlock()
 		return err
 	}
+	ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
 	live := newFeed(j, q.dir)
 	live.run.Model = q.s.c.model
-	q.live, q.current, q.cancel = live, j.ID, cancel
-	q.mu.Unlock()
+	q.running[j.ID] = activeGrade{cancel: cancel, live: live}
+	q.workers.Go(func() {
+		defer cancel()
+		q.runGrade(parent, ctx, p, j, live)
+	})
+	return nil
+}
 
+func (q *queue) runGrade(parent, ctx context.Context, p photo, j job, live *feed) {
 	count := len(p.Grades)
 	err := q.s.gradeJob(ctx, &p, j, live)
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.current, q.live, q.cancel = "", nil, nil
 	j.FinishedAt = time.Now().UnixMilli()
 	switch {
 	case err == nil:
@@ -392,6 +448,19 @@ func (q *queue) process(parent context.Context, j job) error {
 		j.Status = "failed"
 		j.Error = gradeError(err)
 	}
+	// Retry the durable update, never the entire edit, after a storage error.
+	for q.save(j) != nil {
+		log.Print("Could not persist grade completion")
+		q.mu.Unlock()
+		select {
+		case <-parent.Done():
+		case <-time.After(5 * time.Second):
+		}
+		q.mu.Lock()
+		if parent.Err() != nil {
+			break
+		}
+	}
+	delete(q.running, j.ID)
 	live.finish(j)
-	return q.save(j)
 }

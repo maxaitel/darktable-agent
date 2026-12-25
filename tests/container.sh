@@ -73,6 +73,28 @@ if cmp -s "$tmp/before.jpg" "$tmp/after.jpg"; then echo "Exposure did not change
 curl -fsS -d '{"action":"exposure","grade":0,"ev":-0.8}' "$url/edits" >/dev/null
 curl -fsS "$url/preview?size=512" > "$tmp/second.jpg"
 if cmp -s "$tmp/before.jpg" "$tmp/second.jpg"; then echo "Second grade missing" >&2; exit 1; fi
+# No full-size or thumbnail requests yet. Both grades should warm on their own.
+editor python3 - "$id" <<'PY'
+import json, os, sys, time
+from pathlib import Path
+from PIL import Image
+root = Path(os.environ["DT_HOME"], "web")
+pid = sys.argv[1]
+grades = json.loads((root / (pid + ".json")).read_text())["grades"]
+assert len(grades) == 3
+deadline = time.monotonic() + 180
+for grade in grades[1:]:
+    name = f"{pid}-{grade['imgid']}.jpg"
+    for folder in ("thumbs", "fullsize"):
+        path = root / folder / name
+        while not path.exists() and time.monotonic() < deadline:
+            time.sleep(0.2)
+        with Image.open(path) as im:
+            assert im.format == "JPEG"
+            if folder == "thumbs":
+                assert max(im.size) <= 640
+            im.verify()
+PY
 compose up -d --force-recreate --no-build --wait --wait-timeout 90
 base="http://$(compose port editor 8080)/api"
 curl --retry 6 --retry-connrefused -fsS "${base%/api}/healthz" | grep -q '^ok$'
@@ -86,6 +108,8 @@ for spec in '0 before' '1 after' '2 second'; do
 done
 test "$(curl -sS -o /dev/null -w "%{http_code}" "$url/preview?grade=3")" = 400
 curl -fsS "$url/export.jpg?grade=1" > "$tmp/output.jpg"
+curl -fsS "$url/preview?grade=1" > "$tmp/view.jpg"
+cmp "$tmp/output.jpg" "$tmp/view.jpg"
 test "$(curl -sS -o /dev/null -w "%{http_code}" "$url/export.zip?grade=3")" = 400
 curl -fsS "$url/export.zip?grade=1" > "$tmp/output.zip"
 # Reopen the selected older grade in an independent catalog. Both the

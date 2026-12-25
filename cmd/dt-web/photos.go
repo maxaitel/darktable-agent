@@ -106,12 +106,13 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 func (s *server) changePhoto(next func(http.ResponseWriter, *http.Request, photo)) http.HandlerFunc {
 	handler := s.withPhoto(next)
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.change.TryLock() {
+		id := r.PathValue("id")
+		if _, busy := s.writers.LoadOrStore(id, struct{}{}); busy {
 			fail(w, 409, "an edit is in progress")
 			return
 		}
-		defer s.change.Unlock()
-		if s.queue.active(r.PathValue("id")) {
+		defer s.writers.Delete(id)
+		if s.queue.active(id) {
 			fail(w, 409, "This photo already has an active grade.")
 			return
 		}
@@ -219,8 +220,16 @@ func (s *server) preview(w http.ResponseWriter, r *http.Request, p photo) {
 		fail(w, 400, err)
 		return
 	}
-	size := 1600
-	if v := r.URL.Query().Get("size"); v != "" {
+	query := r.URL.Query()
+	if query.Get("size") == "" && !query.Has("history_end") {
+		s.serveJPEG(w, r, p, id, false)
+		return
+	}
+	// Only explicit sizes and temporary history views need the preview
+	// pipeline. Request its largest fit for history without a size.
+	size, quality := 8192, 95
+	if v := query.Get("size"); v != "" {
+		quality = 91
 		var err error
 		size, err = strconv.Atoi(v)
 		if err != nil || size < 64 || size > 4096 {
@@ -228,8 +237,8 @@ func (s *server) preview(w http.ResponseWriter, r *http.Request, p photo) {
 			return
 		}
 	}
-	args := object{"imgid": id, "width": size, "height": size, "quality": 91}
-	if v := r.URL.Query().Get("history_end"); v != "" {
+	args := object{"imgid": id, "width": size, "height": size, "quality": quality}
+	if v := query.Get("history_end"); query.Has("history_end") {
 		end, err := strconv.Atoi(v)
 		if err != nil || end < 0 {
 			fail(w, 400, "invalid history position")
@@ -238,8 +247,8 @@ func (s *server) preview(w http.ResponseWriter, r *http.Request, p photo) {
 		args["history_end"] = end
 	}
 	var jpeg []byte
-	if size == 640 && r.URL.Query().Has("grade") && !r.URL.Query().Has("history_end") {
-		jpeg, err = s.thumbnail(r.Context(), p.ID, id, args)
+	if size == thumbnailSize && query.Has("grade") && !query.Has("history_end") {
+		jpeg, err = s.thumbnail(r.Context(), p.ID, id)
 	} else {
 		jpeg, err = s.previewJPEG(r.Context(), args)
 	}
@@ -270,23 +279,7 @@ func (s *server) export(w http.ResponseWriter, r *http.Request, p photo) {
 		fail(w, 400, err)
 		return
 	}
-	dir, err := os.MkdirTemp("", "dt-export-")
-	if err != nil {
-		fail(w, 500, err)
-		return
-	}
-	defer os.RemoveAll(dir)
-	path := filepath.Join(dir, "edit.jpg")
-	_, err = s.c.tool(r.Context(), "dt_call", object{"imgid": id, "action": "export", "params": object{
-		"path": path, "quality": 95, "profile": "srgb", "metadata": "none",
-	}})
-	if err != nil {
-		fail(w, 502, err)
-		return
-	}
-	w.Header().Set("Content-Disposition", `attachment; filename="edit.jpg"`)
-	w.Header().Set("Content-Type", "image/jpeg")
-	http.ServeFile(w, r, path)
+	s.serveJPEG(w, r, p, id, true)
 }
 
 func (s *server) edit(w http.ResponseWriter, r *http.Request, p photo) {
@@ -329,7 +322,7 @@ func (s *server) edit(w http.ResponseWriter, r *http.Request, p photo) {
 	if input.Action == "exposure" {
 		err = s.snapshot(r.Context(), &p, "", false)
 	}
-	if saveErr := s.save(p); saveErr != nil {
+	if saveErr := s.saveEdit(p); saveErr != nil {
 		fail(w, 500, saveErr)
 		return
 	}

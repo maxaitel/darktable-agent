@@ -15,8 +15,8 @@ docker compose up -d --build --wait
 Open [Darkroom on this computer](http://127.0.0.1:8787/). Select **Sign in with ChatGPT** using your own Codex-enabled account. You may need to enable [device code login](https://learn.chatgpt.com/docs/auth#login-on-headless-devices). Usage counts against your account. The [CLI and MCP](#install-and-remove) work independently without a ChatGPT account.
 
 1. Choose **Upload photos**. Leave **Style** empty for an automatic grade or try “warm film, soft contrast”. Select **Upload & grade** and wait for upload confirmation. You can close the tab while the queue runs.
-2. Open **Library → Unseen**. Review **Live** previews, compare saved versions with **Base**, or send another edit.
-3. Export a rendered **JPEG** or download the original file with editable darktable history. The original may include location and camera metadata.
+2. Open **Library → Unseen**. Review **Live** previews, compare saved versions with **Base**, or send another edit. Three photos can grade at once by default. Follow-ups on previously graded photos start even when all batch slots are busy.
+3. The Library loads small thumbnails. Darkroom prepares the full-resolution JPEG in the background as each grade finishes. Right-click a thumbnail and choose **Copy Image** to copy the full-size photo, or open it in the editor. You can also export the JPEG or download the original with editable darktable history. The original may include location and camera metadata.
 
 **Privacy** · Use trusted photos and briefs on a private computer. The editor binds to loopback. Local users and processes can access the library. Grading sends previews, instructions and tool results to Codex. Live search and reference browsing are off by default. Do not forward the local port or share your login.
 

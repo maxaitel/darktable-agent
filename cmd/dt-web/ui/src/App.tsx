@@ -12,7 +12,7 @@ import {
 } from '@/components/ui/dialog'
 import { Empty, EmptyTitle, EmptyDescription } from '@/components/ui/empty'
 import { Spinner } from '@/components/ui/spinner'
-import { get, post, library, isBusy, message, type Photo, type Session } from '@/lib/api'
+import { get, post, library, isBusy, inProgress, message, type Photo, type Session } from '@/lib/api'
 import { cue } from '@/lib/sounds'
 import Library from './Library'
 import Editor from './Editor'
@@ -34,9 +34,10 @@ export default function App() {
   const seq = useRef(0)
   const tag = useRef('')
   const gridY = useRef(0)
-  const last = useRef<Map<string, string>>(new Map())
+  const last = useRef<Set<string>>(new Set())
   const connected = !!(session?.hosted || session?.account)
   const running = photos?.some(isBusy)
+  const working = photos?.some(inProgress)
   const photo = photos?.find((p) => p.id === id)
   const active = !!photo
   const refresh = useCallback(async () => {
@@ -48,9 +49,7 @@ export default function App() {
       if (!update) return
       const result = update.photos
       tag.current = update.tag
-      const done = result.filter(
-        (p) => p.job?.unseen && ['importing', 'running', 'queued'].includes(last.current.get(p.id) ?? ''),
-      )
+      const done = result.filter((p) => p.job?.unseen && !inProgress(p) && last.current.has(p.id))
       if (done.length) {
         cue('ready')
         if (
@@ -60,7 +59,7 @@ export default function App() {
         )
           toast.success(done.length > 1 ? 'Grades ready' : done[0].name + ' is ready')
       }
-      last.current = new Map(result.map((p) => [p.id, p.job?.status ?? '']))
+      last.current = new Set(result.filter(inProgress).map((p) => p.id))
       setPhotos(result)
     } catch (e) {
       if (ticket === seq.current) setError(message(e))
@@ -100,10 +99,10 @@ export default function App() {
       () => {
         if (!document.hidden) refresh()
       },
-      running || uploading ? 2600 : 25000,
+      working || uploading ? 2600 : 25000,
     )
     return () => clearInterval(t)
-  }, [running, uploading, refresh, session])
+  }, [working, uploading, refresh, session])
   useLayoutEffect(() => {
     window.scrollTo(0, active ? 0 : gridY.current)
   }, [active])

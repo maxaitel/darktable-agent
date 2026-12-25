@@ -167,7 +167,7 @@ func TestPhotoControls(t *testing.T) {
 	if b, err := os.ReadFile(params.Arguments.Path); err != nil || string(b) != "photo" {
 		t.Fatal(err)
 	}
-	done = f.request(httptest.NewRequest("GET", "http://localhost/api/photos/"+p.ID+"/preview", nil))
+	done = f.request(httptest.NewRequest("GET", "http://localhost/api/photos/"+p.ID+"/preview?size=1600", nil))
 	m = f.read(t, "mcpServer/tool/call")
 	json.Unmarshal(m.Params, &params)
 	if params.Tool != "dt_preview" || params.Arguments.ImgID != 42 {

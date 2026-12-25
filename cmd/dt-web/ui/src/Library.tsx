@@ -1,6 +1,11 @@
 import { useMemo, useState } from 'react'
+import { ContextMenu } from 'radix-ui'
+import { toast } from 'sonner'
 import {
   ArrowDownUp,
+  Copy,
+  Download,
+  ExternalLink,
   ChevronDown,
   ImageOff,
   Search,
@@ -30,7 +35,7 @@ import {
   DropdownMenuRadioItem,
 } from '@/components/ui/dropdown-menu'
 import { FilterBar, ImageShimmer, Rays, type Filter } from '@/components/bencho'
-import { type Photo, thumbnail, gradeLabel, isBusy } from '@/lib/api'
+import { type Photo, copyImage, libraryImage, gradeLabel, inProgress, isBusy } from '@/lib/api'
 import { cue } from '@/lib/sounds'
 
 const orders = ['Newest first', 'Oldest first', 'File name']
@@ -67,11 +72,18 @@ function Caption({ p }: { p: Photo }) {
     case 'cancelled':
       return <span>Stopped</span>
     default:
+      if (p.rendering)
+        return (
+          <span className="working">
+            <Rays />
+            Rendering
+          </span>
+        )
       return <span>{gradeLabel(p.currentGrade)}</span>
   }
 }
 
-function Thumbnail({ p }: { p: Photo }) {
+function Thumbnail({ p, src }: { p: Photo; src: string }) {
   const [state, setState] = useState<'loading' | 'ok' | 'failed'>('loading')
   if (state === 'failed' || (!p.imgid && !isBusy(p)))
     return (
@@ -84,7 +96,7 @@ function Thumbnail({ p }: { p: Photo }) {
       {state === 'loading' && <ImageShimmer />}
       {p.imgid > 0 && (
         <img
-          src={thumbnail(p)}
+          src={src}
           alt=""
           data-loaded={state === 'ok'}
           loading="lazy"
@@ -97,6 +109,63 @@ function Thumbnail({ p }: { p: Photo }) {
   )
 }
 
+function Shot({ p }: { p: Photo }) {
+  const image = libraryImage(p)
+  const thumbnail = image + '&size=640'
+  const link = (
+    <a href={'#photo/' + p.id} className="shot" onClick={() => cue('pick')}>
+      <div className="picture">
+        <Thumbnail p={p} key={thumbnail} src={thumbnail} />
+      </div>
+      <div className="caption">
+        <span>
+          {p.job?.unseen && (
+            <span className="dot">
+              <span className="sr-only">Unseen </span>
+            </span>
+          )}
+          <span className="truncate" title={p.name}>
+            {p.name}
+          </span>
+        </span>
+        <Caption p={p} />
+      </div>
+    </a>
+  )
+  if (!p.imgid) return link
+
+  function copy() {
+    const id = toast.loading('Copying full-resolution image…')
+    copyImage(image).then(
+      () => toast.success('Image copied', { id }),
+      () => toast.error('Open the photo and use Copy Image in the editor.', { id }),
+    )
+  }
+
+  return (
+    <ContextMenu.Root>
+      <ContextMenu.Trigger asChild>{link}</ContextMenu.Trigger>
+      <ContextMenu.Portal>
+        <ContextMenu.Content className="shot-menu" collisionPadding={8}>
+          <ContextMenu.Item onSelect={copy}>
+            <Copy /> Copy Image
+          </ContextMenu.Item>
+          <ContextMenu.Item asChild>
+            <a href={image} target="_blank" rel="noreferrer">
+              <ExternalLink /> Open full resolution
+            </a>
+          </ContextMenu.Item>
+          <ContextMenu.Item asChild>
+            <a href={image} download={p.name.replace(/\.[^.]*$/, '') + '.jpg'}>
+              <Download /> Download JPEG
+            </a>
+          </ContextMenu.Item>
+        </ContextMenu.Content>
+      </ContextMenu.Portal>
+    </ContextMenu.Root>
+  )
+}
+
 type Props = { photos: Photo[]; open: () => void; batching: boolean; connected: boolean }
 export default function Library({ photos, open, batching, connected }: Props) {
   const [search, setSearch] = useState('')
@@ -105,7 +174,7 @@ export default function Library({ photos, open, batching, connected }: Props) {
   const visible = useMemo(() => {
     const list = photos.filter(
       (p) =>
-        (filter === 'all' || (filter === 'unseen' ? p.job?.unseen : isBusy(p))) &&
+        (filter === 'all' || (filter === 'unseen' ? p.job?.unseen : inProgress(p))) &&
         p.name.toLowerCase().includes(search.trim().toLowerCase()),
     )
     return list.sort((a, b) =>
@@ -117,7 +186,7 @@ export default function Library({ photos, open, batching, connected }: Props) {
     )
   }, [photos, filter, order, search])
   const unseen = photos.filter((p) => p.job?.unseen).length
-  const active = photos.filter(isBusy).length
+  const active = photos.filter(inProgress).length
   const action = (
     <Button className="upload-photos" onClick={open}>
       {batching ? <Rays /> : <Upload data-icon="inline-start" />}
@@ -240,24 +309,7 @@ export default function Library({ photos, open, batching, connected }: Props) {
           ) : (
             <div className="contact" aria-label="Photos">
               {visible.map((p) => (
-                <a href={'#photo/' + p.id} className="shot" key={p.id} onClick={() => cue('pick')}>
-                  <div className="picture">
-                    <Thumbnail p={p} key={thumbnail(p)} />
-                  </div>
-                  <div className="caption">
-                    <span>
-                      {p.job?.unseen && (
-                        <span className="dot">
-                          <span className="sr-only">Unseen </span>
-                        </span>
-                      )}
-                      <span className="truncate" title={p.name}>
-                        {p.name}
-                      </span>
-                    </span>
-                    <Caption p={p} />
-                  </div>
-                </a>
+                <Shot p={p} key={p.id} />
               ))}
             </div>
           )}

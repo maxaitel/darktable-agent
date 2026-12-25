@@ -29,6 +29,12 @@ export function useRun(p: Photo, refresh: () => void) {
               return { ...old, items }
             })
           if (ev.type === 'preview') {
+            // The viewer requests a fresh full-size render for a normal
+            // photo only while following Live. Preserve diagnostic pixels.
+            if (ev.view === 'photo') {
+              setPreview({ jobId: job!, src: '', number: ev.number, view: ev.view })
+              return
+            }
             const src = 'data:image/jpeg;base64,' + ev.jpeg
             const im = new Image()
             im.src = src

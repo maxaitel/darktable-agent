@@ -401,6 +401,33 @@ body {
   border-radius: var(--radius);
   min-width: 0;
 }
+.shot-menu {
+  z-index: 50;
+  padding: 5px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 24px #0003;
+}
+.shot-menu [role='menuitem'] {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 12px;
+  border-radius: calc(var(--radius) - 4px);
+  font-size: 14px;
+  outline: none;
+  user-select: none;
+}
+.shot-menu [data-highlighted] {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+.shot-menu svg {
+  width: 16px;
+  height: 16px;
+}
 .picture,
 .missing-thumb {
   background: var(--muted);
@@ -778,11 +805,18 @@ body {
   width: 36px;
   height: 36px;
 }
+.photo:has(#split) {
+  cursor: ew-resize;
+  touch-action: none;
+}
+.view-tag,
+.divider,
+#split {
+  pointer-events: none;
+}
 #split {
   appearance: none;
-  cursor: ew-resize;
   opacity: 0;
-  touch-action: none;
   padding: 0;
   margin: 0;
 }

@@ -191,18 +191,20 @@ func (s *server) chunk(w http.ResponseWriter, r *http.Request) {
 	respond(w, 201, object{"id": id, "accepted": true})
 }
 
+const thumbnailSize = 640
+
 // Thumbnails refer only to immutable grades. A cold library loads each
 // at most once, including when multiple tabs open the same photo.
-func (s *server) thumbnail(ctx context.Context, pid string, imgid int, args object) ([]byte, error) {
+func (s *server) thumbnail(ctx context.Context, pid string, imgid int) ([]byte, error) {
 	dir := filepath.Join(s.state, "thumbs")
 	path := filepath.Join(dir, pid+"-"+strconv.Itoa(imgid)+".jpg")
-	if b, err := os.ReadFile(path); err == nil {
-		return b, nil
-	}
-	res := s.thumbnails.DoChan(path, func() (any, error) {
+	res := s.renders.DoChan(path, func() (any, error) {
+		if b, err := os.ReadFile(path); err == nil {
+			return b, nil
+		}
 		render, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
 		defer cancel()
-		b, err := s.previewJPEG(render, args)
+		b, err := s.previewJPEG(render, object{"imgid": imgid, "width": thumbnailSize, "height": thumbnailSize, "quality": 91})
 		if err == nil && os.MkdirAll(dir, 0700) == nil {
 			_ = replaceFile(path, b)
 		}

@@ -1,8 +1,8 @@
-import { useRef, useState, useEffect, useLayoutEffect, type CSSProperties } from 'react'
+import { useRef, useState, useEffect, useLayoutEffect, type CSSProperties, type PointerEvent } from 'react'
 import { MoveHorizontal, ImageOff } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Rays } from '@/components/bencho'
-import { gradeLabel, photoURL, query, type Photo, type Frame, post } from '@/lib/api'
+import { gradeLabel, photoURL, imageURL, type Photo, type Frame, post } from '@/lib/api'
 
 export type Version = number | null | 'live'
 export const special: Record<string, string> = {
@@ -33,26 +33,26 @@ export default function Viewer({ p, selected, frame, compare, refresh }: Props) 
   const live = selected === 'live'
   const name = live ? 'Live ' + frame?.number : gradeLabel(selected)
   const detail = live ? special[frame?.view ?? ''] : null
-  const path = photoURL(p.id) + '/preview?size=1600'
-  const src = live
-    ? (frame?.src ?? '')
-    : path + query(selected) + (selected == null ? '&v=' + (p.updatedAt ?? 0) : '') + '&retry=' + retry
+  const src = !live
+    ? imageURL(p, selected, retry)
+    : detail || !frame
+      ? (frame?.src ?? '')
+      : imageURL(p, null, retry) + '&frame=' + frame.jobId + '.' + frame.number
   const visible = compare && selected !== 0 && !detail
-  const saved = (n: number) => path + query(n) + '&retry=' + retry
+  const saved = (n: number) => imageURL(p, n, retry)
   const base = saved(0)
   const ready = src === loaded && !!src && (!visible || baseReady === base)
   const failed = broken === src || (visible && broken === base)
   const exposed = ready && (!visible || split < 1000)
 
-  // Retain a small window of decoded snapshots only while this editor is open.
-  // A trip back to Base or a recent grade needs no second server render.
+  // One decoded 32 MP image can occupy 130 MB. Keep only the last pair.
   useEffect(() => {
     remember((previous) => {
       const next = previous.filter((n) => n !== selected && (!visible || n !== 0))
       if (typeof selected === 'number') next.push(selected)
       if (visible) next.push(0)
       // Preserve Base once loaded. Evict the least recent other snapshot.
-      while (next.length > 6) next.splice(next[0] === 0 ? 1 : 0, 1)
+      while (next.length > 2) next.splice(next[0] === 0 ? 1 : 0, 1)
       return next
     })
   }, [selected, visible])
@@ -82,6 +82,21 @@ export default function Viewer({ p, selected, frame, compare, refresh }: Props) 
     document.addEventListener('visibilitychange', viewed)
     return () => document.removeEventListener('visibilitychange', viewed)
   }, [exposed, p.id, p.job, selected, refresh])
+
+  // Leave both photos exposed to the browser's native Copy Image menu.
+  // The transparent range input still handles focus and keyboard control.
+  function drag(e: PointerEvent<HTMLDivElement>) {
+    const el = e.currentTarget
+    if (e.type === 'pointerdown') {
+      if (!e.isPrimary || e.button !== 0) return
+      e.preventDefault() // Keep keyboard focus on the divider after a drag.
+      el.setPointerCapture(e.pointerId)
+      el.querySelector('input')?.focus({ preventScroll: true })
+    } else if (!el.hasPointerCapture(e.pointerId)) return
+    const box = el.getBoundingClientRect()
+    move(Math.max(0, Math.min(1000, Math.round(((e.clientX - box.left) / box.width) * 1000))))
+  }
+  const comparing = visible && ready
   if (!p.imgid)
     return (
       <div className="stage pending">
@@ -100,7 +115,13 @@ export default function Viewer({ p, selected, frame, compare, refresh }: Props) 
     )
   return (
     <div className="stage">
-      <div className="photo" style={{ '--ratio': aspect, '--split': split / 10 + '%' } as CSSProperties}>
+      <div
+        className="photo"
+        style={{ '--ratio': aspect, '--split': split / 10 + '%' } as CSSProperties}
+        onPointerDown={comparing ? drag : undefined}
+        onPointerMove={comparing ? drag : undefined}
+        onDoubleClick={comparing ? () => move(500) : undefined}
+      >
         {layers.map((n) => {
           const current = n === selected
           const original = visible && n === 0
@@ -139,7 +160,7 @@ export default function Viewer({ p, selected, frame, compare, refresh }: Props) 
             </div>
           ))}
         {detail && <span className="view-tag right">{detail}</span>}
-        {visible && ready && (
+        {comparing && (
           <>
             <span className="view-tag left" hidden={split < 130}>
               Base
@@ -161,7 +182,6 @@ export default function Viewer({ p, selected, frame, compare, refresh }: Props) 
               max={1000}
               value={split}
               onChange={(e) => move(e.currentTarget.valueAsNumber)}
-              onDoubleClick={() => move(500)}
               onKeyDown={(e) => {
                 if (!['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown'].includes(e.key)) return
                 e.preventDefault()
