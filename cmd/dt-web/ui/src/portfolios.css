@@ -1,0 +1,279 @@
+.portfolios[data-slot='dialog-content'] {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 23px;
+  width: min(590px, calc(100% - 32px));
+  max-width: none;
+  max-height: min(820px, 91dvh);
+  overflow-y: auto;
+  background: var(--card);
+}
+.portfolios :is(button, a, input, select):focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+.portfolios p:not(.sr-only),
+.pf-actions > span,
+.pf-source span {
+  color: var(--muted-foreground);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.portfolios p.problem {
+  color: var(--destructive);
+}
+.portfolios h2 {
+  font-size: 22px;
+  font-weight: 550;
+  letter-spacing: -0.025em;
+}
+.pf-head,
+.pf-actions,
+.pf-row,
+.pf-source,
+.pf-sub,
+.pf-live,
+.pf-live a,
+.pf-url {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.pf-head > button:last-child {
+  margin-left: auto;
+}
+.pf-head > button:first-child {
+  margin-left: -6px;
+}
+.pf-scroll {
+  overflow: auto;
+  min-height: 0;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.pf-actions {
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.pf-actions > span,
+.pf-actions > button[aria-label='Delete portfolio'] {
+  margin-right: auto;
+}
+.pf-source img,
+.pf-row img,
+.pf-row > svg:first-child {
+  width: 74px;
+  height: 52px;
+  border-radius: 5px;
+  object-fit: cover;
+  background: var(--muted);
+  flex-shrink: 0;
+}
+.pf-row {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+  gap: 4px;
+}
+.pf-row:last-child {
+  border: 0;
+}
+.pf-row > span {
+  flex: 1;
+  min-width: 0;
+  margin-left: 8px;
+}
+.pf-row strong,
+.pf-picker span,
+.pf-source span,
+.pf-row small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: block;
+  font-weight: 500;
+}
+.pf-collection {
+  width: 100%;
+  text-align: left;
+  padding: 12px 8px;
+  border-radius: 6px;
+}
+.pf-collection:hover,
+.pf-empty:hover {
+  background: var(--muted);
+}
+.pf-collection strong {
+  font-size: 16px;
+}
+.pf-collection > svg:last-child,
+.pf-live svg,
+.pf-empty svg {
+  width: 17px;
+  height: 17px;
+}
+.pf-collection small,
+.pf-row select {
+  color: var(--muted-foreground);
+  margin-top: 4px;
+  font-size: 13px;
+}
+.pf-row select {
+  cursor: pointer;
+  background: var(--card);
+}
+.pf-fields {
+  display: grid;
+  grid-template-columns: 1fr 1.7fr;
+  gap: 14px;
+}
+.pf-fields label {
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+  font-weight: 500;
+}
+.portfolios input,
+.pf-url {
+  background: var(--background);
+  color: var(--foreground);
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--input);
+  border-radius: 7px;
+  padding: 9px 11px;
+  font-weight: 400;
+}
+.pf-url {
+  color: var(--muted-foreground);
+  gap: 0;
+  padding-block: 0;
+}
+.pf-url > span {
+  max-width: 72%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pf-url input {
+  padding-inline: 0;
+  border: 0;
+  flex: 1;
+}
+.pf-url:focus-within {
+  outline: 2px solid var(--primary);
+}
+.portfolios .pf-url input:focus-visible {
+  outline: none;
+}
+.pf-sub,
+.pf-live {
+  justify-content: space-between;
+}
+.pf-sub strong {
+  font-weight: 500;
+}
+.pf-live a {
+  color: var(--primary);
+  font-weight: 500;
+}
+.pf-empty {
+  display: grid;
+  place-items: center;
+  gap: 9px;
+  width: 100%;
+  border: 1px dashed var(--input);
+  border-radius: 9px;
+  padding: 35px 12px;
+  color: var(--muted-foreground);
+}
+.pf-empty svg {
+  width: 24px;
+  height: 24px;
+}
+.pf-picker {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 15px 12px;
+  padding: 3px;
+  min-height: 90px;
+}
+.pf-picker p {
+  grid-column: 1/-1;
+}
+.pf-picker button {
+  position: relative;
+  min-width: 0;
+  border-radius: 6px;
+  text-align: left;
+}
+.pf-picker img {
+  width: 100%;
+  aspect-ratio: 1.45;
+  object-fit: cover;
+  border-radius: 6px;
+}
+.pf-picker span {
+  margin-top: 6px;
+  font-size: 13px;
+}
+.pf-picker button[aria-pressed='true'] img {
+  outline: 2px solid var(--primary);
+}
+.pf-picker svg {
+  position: absolute;
+  right: 6px;
+  top: 6px;
+  width: 22px;
+  height: 22px;
+  padding: 4px;
+  border-radius: 50%;
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+@media (max-width: 590px) {
+  .portfolios[data-slot='dialog-content'] {
+    padding: 16px;
+    gap: 12px;
+    max-height: 94dvh;
+    width: calc(100% - 20px);
+  }
+  .pf-fields {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  .pf-picker {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pf-row img,
+  .pf-row > svg:first-child {
+    width: 52px;
+    height: 44px;
+  }
+  .pf-row {
+    gap: 0;
+  }
+  .pf-order,
+  .pf-scroll {
+    min-height: 70px;
+  }
+  .pf-actions {
+    gap: 4px;
+    padding-top: 12px;
+  }
+  .pf-actions button {
+    padding-inline: 7px;
+  }
+  .portfolios input {
+    font-size: 16px;
+  }
+  .pf-head h2 {
+    font-size: 19px;
+  }
+  .pf-live a {
+    font-size: 13px;
+  }
+}

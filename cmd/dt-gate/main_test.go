@@ -109,4 +109,27 @@ func TestPrivateLibrary(t *testing.T) {
 	if visits.Load() != 3 {
 		t.Fatalf("expected 3 forwarded requests, got %d", visits.Load())
 	}
+	// Only public URLs can cross the gateway without an owner token.
+	request("/", "GET", "", "", 302)
+	for _, path := range []string{"/api/portfolios", "/api/portfolios/air/preview", "/app", "/assets/main.js", "/api/photos/id/preview", "/api/photos/id/export.jpg", "/api/../air", "/air%2fimages%2fsecret.jpg", "/air/images/secret.jpg", "/air/extra", "/healthz"} {
+		request(path, "GET", "", "", 403)
+	}
+	request("/api/portfolios", "POST", "", "https://"+host, 403)
+	request("/api/portfolios", "POST", valid, "https://elsewhere.example", 403)
+	request("/air", "POST", "", "https://"+host, 403)
+	request("/ground", "DELETE", "", "https://"+host, 403)
+	if visits.Load() != 3 {
+		t.Fatal("anonymous request reached a private route")
+	}
+	request("/air", "GET", "", "", 200)
+	request("/air/", "GET", "", "", 200)
+	request("/ground-2/images/abcdefghijklmnopqrstuvwxyz.jpg", "GET", "", "", 200)
+	request("/app", "GET", valid, "", 200)
+	request("/api/portfolios", "POST", valid, "https://"+host, 200)
+	request("/api/portfolios/air/preview", "GET", valid, "", 200)
+	request("/api/portfolios", "GET", valid, "", 200)
+	if visits.Load() != 10 {
+		t.Fatal("expected portfolio routes to be forwarded")
+	}
+
 }

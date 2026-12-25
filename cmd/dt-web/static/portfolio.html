@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>{{.Title}}</title>
+<link rel="icon" href="data:,">
+<style nonce="{{.Nonce}}">
+* { box-sizing: border-box }
+:root { --edge: clamp(18px,3.2vw,78px); --gap: clamp(12px,1.15vw,30px); --cols: 3 }
+body { margin: 0; background: #090909; color: #f6f5f2; font-family: Georgia, 'Times New Roman', serif }
+header, .title, nav, button, footer, footer a { display: flex; align-items: center }
+header, footer { justify-content: space-between; padding: 0 var(--edge); gap: 20px }
+header { min-height: clamp(98px,8.4vw,148px); padding-block: 22px 36px }
+.title { min-width: 0; gap: clamp(15px,2vw,36px); flex-wrap: wrap; row-gap: 3px }
+h1 { margin: 0; font-size: clamp(32px,3vw,56px); font-weight: 400; letter-spacing: -.028em; line-height: 1.1; overflow-wrap: anywhere }
+small, output { color: #aaa8a5; font-size: clamp(15px,1.24vw,22px); font-variant-numeric: tabular-nums }
+nav { gap: clamp(20px,3vw,50px); flex-shrink: 0 }
+button, footer a { color: #aaa8a5; background: transparent; font: inherit; font-size: clamp(17px,1.45vw,27px); cursor:pointer; border: 0; padding: 0; min-height: 44px; gap: clamp(9px,1.35vw,22px); transition: color .18s; text-decoration: none }
+button:hover, footer a:hover, [aria-pressed="true"] { color: white }
+[aria-pressed="true"] span { text-decoration: underline; text-underline-offset: .5em; text-decoration-thickness: 1px }
+svg { width: 1.32em; height: 1.32em; fill: none; stroke: currentColor; stroke-width: 1.1 }
+:focus-visible { outline: 1px solid white; outline-offset: 5px }
+main { padding: 0 var(--edge) var(--edge) }
+#photos { position: relative; display:grid; grid-template-columns: repeat(var(--cols),minmax(0,1fr)); gap: var(--gap); align-items:start }
+#photos.placed a { position:absolute }
+#photos a { display:block; cursor:zoom-in }
+img { width:100%; height:auto; display:block; background:#131313 }
+footer, footer [hidden] { display: none }
+.single { height:100dvh; display:grid; grid-template-rows:auto minmax(0,1fr) auto }
+.single header { min-height:0; padding-block: 18px }
+.single main { min-height:0; padding-bottom:0 }
+.single #photos { display:block; height:100% }
+.single #photos a { display:none }
+.single #photos a.active { display:block; width:100%; height:100%; cursor:zoom-out; touch-action:pan-y pinch-zoom }
+.single img { height:100%; object-fit:contain; background:transparent }
+.single footer { display:flex; padding-block: 10px 16px }
+footer nav { gap:18px }
+footer button { min-width:44px; justify-content:center }
+footer a, output { font-size:16px }
+footer a { gap:8px }
+footer a svg { width:16px; height:16px }
+@media (min-width:721px) and (max-width:1000px) { :root { --cols: 2 } }
+@media (max-width:720px) {
+  :root { --cols:1; --gap:16px }
+  header, .single header { padding-block: 19px 23px; gap:12px }
+  .title { display:grid; gap:4px }
+  h1 { font-size:29px; max-height: 24vh; overflow:auto }
+  small,output,footer a { font-size:14px }
+  button { font-size:16px }
+  header nav { gap:17px }
+  header svg { display:none }
+  footer nav { gap:7px }
+  .single footer { padding-block: 6px max(10px,env(safe-area-inset-bottom)) }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="title"><h1>{{.Title}}</h1><small>{{len .Images}} {{if eq (len .Images) 1}}photograph{{else}}photographs{{end}}</small></div>
+  {{if .Images}}<nav aria-label="Layout">
+    <button id="index" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1 1h9v9H1zM14 1h9v9h-9zM1 14h9v9H1zM14 14h9v9h-9z"/></svg><span>Index</span></button>
+    <button id="slide" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1 4h22v16H1z"/></svg><span>Slideshow</span></button>
+  </nav>{{end}}
+</header>
+<main><div id="photos">
+{{range $i,$image := .Images}}<a href="{{.URL}}"><img src="{{.URL}}" alt="{{$.Title}} — photograph {{ordinal $i}}" width="{{.Width}}" height="{{.Height}}" decoding="async" {{if ge $i 3}}loading="lazy"{{end}}></a>{{end}}
+</div></main>
+{{if .Images}}
+<footer>
+  <a id="original" target="_blank" rel="noopener noreferrer">Full resolution<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 16 16 4m-12 0h12v12"/></svg></a>
+  <nav aria-label="Photographs">
+    <button id="prev" aria-label="Previous photograph"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12H2m9-9-9 9 9 9"/></svg></button>
+    <output aria-live="polite"></output>
+    <button id="next" aria-label="Next photograph"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h20M13 3l9 9-9 9"/></svg></button>
+  </nav>
+</footer>
+<script nonce="{{.Nonce}}">
+const byID = id => document.getElementById(id)
+const grid = byID('photos'), links = Array.from(grid.children)
+let current = 0, single = false, fromGrid = false, previousScroll = 0
+function layout() {
+  if (single) return
+  const style = getComputedStyle(grid)
+  const count = Math.min(links.length, Number(style.getPropertyValue('--cols')))
+  const gap = parseFloat(style.gap)
+  const width = (grid.clientWidth - gap * (count - 1)) / count
+  const heights = Array(count).fill(0)
+  for (const link of links) {
+    const img = link.firstElementChild
+    const col = heights.indexOf(Math.min(...heights))
+    link.style.width = width + 'px'
+    link.style.left = col * (width + gap) + 'px'
+    link.style.top = heights[col] + 'px'
+    heights[col] += width * Number(img.getAttribute('height')) / Number(img.getAttribute('width')) + gap
+  }
+  grid.style.height = Math.max(...heights) - gap + 'px'
+  grid.classList.add('placed')
+}
+function show(i) {
+  if (!single) {
+    previousScroll = scrollY
+    single = true
+    grid.classList.remove('placed')
+    grid.removeAttribute('style')
+    for (const link of links) link.removeAttribute('style')
+    document.body.classList.add('single')
+    byID('slide').setAttribute('aria-pressed','true')
+    byID('index').setAttribute('aria-pressed','false')
+  }
+  links[current].classList.remove('active')
+  current = (i + links.length) % links.length
+  const link = links[current]
+  link.classList.add('active')
+  link.firstElementChild.loading = 'eager'
+  byID('original').href = link.href
+  document.querySelector('output').value = (current + 1) + ' / ' + links.length
+  if (links.length === 1) byID('prev').hidden = byID('next').hidden = true
+}
+function enter(i) {
+  if (single) return
+  fromGrid = true
+  history.pushState(null,'','#'+(i+1))
+  show(i)
+  byID('slide').focus({preventScroll:true})
+}
+function move(delta) {
+  show(current + delta)
+  history.replaceState(null,'','#'+(current+1))
+}
+function sync() {
+  const n = Number(location.hash.slice(1))
+  if (Number.isInteger(n) && n>0 && n<=links.length) return show(n-1)
+  if (single) {
+    single = fromGrid = false
+    document.body.classList.remove('single')
+    links[current].classList.remove('active')
+    byID('slide').setAttribute('aria-pressed','false')
+    byID('index').setAttribute('aria-pressed','true')
+    layout()
+    scrollTo(0,previousScroll)
+    links[current].focus({preventScroll:true})
+    const rect = links[current].getBoundingClientRect()
+    if (rect.bottom<0 || rect.top>=innerHeight) links[current].scrollIntoView({block:'center'})
+  } else layout()
+}
+function closeSlide() {
+  if (!single) return scrollTo(0,0)
+  if (fromGrid) return history.back()
+  history.replaceState(null,'',location.pathname + location.search)
+  sync()
+}
+byID('index').onclick = closeSlide
+byID('slide').onclick = () => enter(current)
+byID('prev').onclick = () => move(-1)
+byID('next').onclick = () => move(1)
+links.forEach((link,i) => link.onclick = event => {
+  if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
+  event.preventDefault()
+  if (single) closeSlide()
+  else enter(i)
+})
+addEventListener('keydown', event => {
+  if (!single || event.metaKey || event.ctrlKey || event.altKey) return
+  if (event.key === 'Escape') closeSlide()
+  if (event.key === 'ArrowLeft') move(-1)
+  if (event.key === 'ArrowRight') move(1)
+})
+let touch
+grid.addEventListener('touchstart', e => { touch = e.touches.length===1 ? e.touches[0] : null }, {passive:true})
+grid.addEventListener('touchend', e => {
+  if (!touch || !single || e.touches.length) return
+  const dx = e.changedTouches[0].clientX - touch.clientX
+  if (Math.abs(dx)>45 && Math.abs(dx)>Math.abs(e.changedTouches[0].clientY-touch.clientY)) move(dx<0 ? 1 : -1)
+  touch = null
+}, {passive:true})
+addEventListener('resize',layout)
+addEventListener('hashchange',sync)
+sync()
+</script>
+{{end}}
+</body>
+</html>

@@ -110,6 +110,37 @@ test "$(curl -sS -o /dev/null -w "%{http_code}" "$url/preview?grade=3")" = 400
 curl -fsS "$url/export.jpg?grade=1" > "$tmp/output.jpg"
 curl -fsS "$url/preview?grade=1" > "$tmp/view.jpg"
 cmp "$tmp/output.jpg" "$tmp/view.jpg"
+# Exercise publication on the isolated test library. An older grade stays
+# pinned, and unpublishing must withdraw both page and direct JPEG.
+python3 - "$base" "$id" "$tmp/output.jpg" <<'PY'
+import json, sys, urllib.request, urllib.error
+from pathlib import Path
+api, pid, filename = sys.argv[1:]
+page = api.removesuffix("/api") + "/air"
+def change(**data):
+    request = urllib.request.Request(api + "/portfolios", json.dumps(dict(slug="air", **data)).encode())
+    return json.load(urllib.request.urlopen(request, timeout=15))
+def missing(url):
+    try:
+        urllib.request.urlopen(url, timeout=15)
+    except urllib.error.HTTPError as error:
+        assert error.code == 404
+        return
+    raise AssertionError("unpublished resource is accessible")
+args = dict(action="save", title="Air", items=[dict(photoId=pid, grade=1)])
+draft = change(**args)
+missing(page)
+live = change(**args, revision=draft["revision"], published=True)
+link = "/air/images/" + live["items"][0]["file"]
+html = urllib.request.urlopen(page, timeout=15).read().decode()
+assert link in html and pid not in html and "/api/" not in html
+image = api.removesuffix("/api") + link
+assert urllib.request.urlopen(image, timeout=15).read() == Path(filename).read_bytes()
+change(action="unpublish", revision=live["revision"])
+missing(page)
+missing(image)
+print("Portfolio publication and revocation passed.")
+PY
 test "$(curl -sS -o /dev/null -w "%{http_code}" "$url/export.zip?grade=3")" = 400
 curl -fsS "$url/export.zip?grade=1" > "$tmp/output.zip"
 # Reopen the selected older grade in an independent catalog. Both the

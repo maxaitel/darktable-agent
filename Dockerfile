@@ -37,6 +37,7 @@ COPY go.mod go.sum ./
 RUN go mod download && go mod verify
 COPY scripts/collect-notices scripts/
 COPY THIRD-PARTY.md /notices/THIRD-PARTY.md
+COPY internal/portfolio/ internal/portfolio/
 FROM modules AS gatebuild
 COPY cmd/dt-gate/ cmd/dt-gate/
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /bin/dt-gate ./cmd/dt-gate && \

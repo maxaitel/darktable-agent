@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Layers,
   Image as Picture,
+  ImagePlus,
   Undo2,
   Redo2,
   Columns2,
@@ -40,6 +41,7 @@ import { download, gradeLabel, isBusy, post, message, photoURL, type Session, ty
 import { cue } from '@/lib/sounds'
 import { useRun } from './useRun'
 import Activity from './Activity'
+import type { Selection } from './Portfolios'
 import Viewer, { special, type Version } from './Viewer'
 
 const media = matchMedia('(max-width: 960px)')
@@ -49,8 +51,14 @@ function defaultPanel() {
   return value ? value === 'open' : !media.matches
 }
 
-type Props = { p: Photo; session: Session; account: () => void; refresh: () => Promise<void> }
-export default function Editor({ p, session, account, refresh }: Props) {
+type Props = {
+  addToPortfolio: (source: Selection) => void
+  p: Photo
+  session: Session
+  account: () => void
+  refresh: () => Promise<void>
+}
+export default function Editor({ p, session, account, refresh, addToPortfolio }: Props) {
   const [narrow, compact] = useState(media.matches)
   const [open, panel] = useState(defaultPanel)
   const [pick, select] = useState<{ id?: string; n: Version }>()
@@ -232,6 +240,14 @@ export default function Editor({ p, session, account, refresh }: Props) {
                   JPEG<small>Full size, ready to share</small>
                 </span>
               </DropdownMenuItem>
+              {grade != null && (
+                <DropdownMenuItem onSelect={() => addToPortfolio({ photoId: p.id, grade })}>
+                  <ImagePlus />
+                  <span>
+                    Add to portfolio<small>Choose a gallery for this version</small>
+                  </span>
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem onSelect={() => save(true)}>
                 <Layers />
                 <span>

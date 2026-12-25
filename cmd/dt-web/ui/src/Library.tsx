@@ -13,6 +13,7 @@ import {
   Clock3,
   X,
   CircleAlert,
+  ImagePlus,
   Images,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -37,6 +38,7 @@ import {
 import { FilterBar, ImageShimmer, Rays, type Filter } from '@/components/bencho'
 import { type Photo, copyImage, libraryImage, gradeLabel, inProgress, isBusy } from '@/lib/api'
 import { cue } from '@/lib/sounds'
+import type { Selection } from './Portfolios'
 
 const orders = ['Newest first', 'Oldest first', 'File name']
 function Caption({ p }: { p: Photo }) {
@@ -109,7 +111,8 @@ function Thumbnail({ p, src }: { p: Photo; src: string }) {
   )
 }
 
-function Shot({ p }: { p: Photo }) {
+function Shot({ p, addToPortfolio }: { p: Photo; addToPortfolio: (source: Selection) => void }) {
+  const grade = p.currentGrade ?? (isBusy(p) ? p.job?.grade : null)
   const image = libraryImage(p)
   const thumbnail = image + '&size=640'
   const link = (
@@ -147,6 +150,11 @@ function Shot({ p }: { p: Photo }) {
       <ContextMenu.Trigger asChild>{link}</ContextMenu.Trigger>
       <ContextMenu.Portal>
         <ContextMenu.Content className="shot-menu" collisionPadding={8}>
+          {grade != null && (
+            <ContextMenu.Item onSelect={() => addToPortfolio({ photoId: p.id, grade })}>
+              <ImagePlus /> Add to portfolio
+            </ContextMenu.Item>
+          )}
           <ContextMenu.Item onSelect={copy}>
             <Copy /> Copy Image
           </ContextMenu.Item>
@@ -166,8 +174,14 @@ function Shot({ p }: { p: Photo }) {
   )
 }
 
-type Props = { photos: Photo[]; open: () => void; batching: boolean; connected: boolean }
-export default function Library({ photos, open, batching, connected }: Props) {
+type Props = {
+  addToPortfolio: (source: Selection) => void
+  photos: Photo[]
+  open: () => void
+  batching: boolean
+  connected: boolean
+}
+export default function Library({ photos, open, batching, connected, addToPortfolio }: Props) {
   const [search, setSearch] = useState('')
   const [order, setOrder] = useState(orders[0])
   const [filter, setFilter] = useState<Filter>('all')
@@ -309,7 +323,7 @@ export default function Library({ photos, open, batching, connected }: Props) {
           ) : (
             <div className="contact" aria-label="Photos">
               {visible.map((p) => (
-                <Shot p={p} key={p.id} />
+                <Shot p={p} key={p.id} addToPortfolio={addToPortfolio} />
               ))}
             </div>
           )}

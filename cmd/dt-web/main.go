@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"dt/internal/portfolio"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -37,6 +38,7 @@ type server struct {
 	mu                  sync.Mutex
 	writers             sync.Map // photo IDs with a foreground write in progress
 	foreground          sync.Mutex
+	portfolioWrite      sync.Mutex
 	active              *stream
 	loginID, loginError string
 	queue               *queue
@@ -141,6 +143,9 @@ func (s *server) handler(devOrigin string) http.Handler {
 	m.HandleFunc("POST /api/photos/{id}/cancel", s.withPhoto(s.cancelJob))
 	m.HandleFunc("GET /api/photos/{id}/events", s.withPhoto(s.watchJob))
 	m.HandleFunc("GET /api/photos", s.list)
+	m.HandleFunc("GET /api/portfolios", s.listPortfolios)
+	m.HandleFunc("POST /api/portfolios", s.savePortfolio)
+	m.HandleFunc("GET /api/portfolios/{slug}/preview", s.previewPortfolio)
 	m.HandleFunc("GET /api/photos/{id}", s.withPhoto(s.info))
 	m.HandleFunc("GET /api/photos/{id}/run", s.withPhoto(s.latestRun))
 	m.HandleFunc("GET /api/photos/{id}/preview", s.withPhoto(s.preview))
@@ -171,6 +176,10 @@ func (s *server) handler(devOrigin string) http.Handler {
 		}
 		if !local(host) {
 			fail(w, 403, "local host required")
+			return
+		}
+		if slug, file, public := portfolio.Match(r); public {
+			s.publicPortfolio(w, r, slug, file)
 			return
 		}
 		origin := r.Header.Get("Origin")

@@ -15,10 +15,12 @@
 !cmd/dt-web/live.go
 !cmd/dt-web/main.go
 !cmd/dt-web/photos.go
+!cmd/dt-web/portfolios.go
 !cmd/dt-web/preview.go
 !cmd/dt-web/queue.go
 !cmd/dt-web/static/aperture.svg
 !cmd/dt-web/static/client.js
+!cmd/dt-web/static/portfolio.html
 !cmd/dt-web/turns.go
 !cmd/dt-web/ui/components.json
 !cmd/dt-web/ui/index.html
@@ -29,6 +31,7 @@
 !cmd/dt-web/ui/src/App.tsx
 !cmd/dt-web/ui/src/Editor.tsx
 !cmd/dt-web/ui/src/Library.tsx
+!cmd/dt-web/ui/src/Portfolios.tsx
 !cmd/dt-web/ui/src/Upload.tsx
 !cmd/dt-web/ui/src/Viewer.tsx
 !cmd/dt-web/ui/src/bencho.css
@@ -60,6 +63,7 @@
 !cmd/dt-web/ui/src/lib/sounds.ts
 !cmd/dt-web/ui/src/lib/utils.ts
 !cmd/dt-web/ui/src/main.tsx
+!cmd/dt-web/ui/src/portfolios.css
 !cmd/dt-web/ui/src/useRun.ts
 !cmd/dt-web/ui/tsconfig.json
 !cmd/dt-web/ui/vite.config.ts
@@ -155,6 +159,7 @@
 !exchange.go
 !go.mod
 !go.sum
+!internal/portfolio/paths.go
 !liquify.go
 !main.go
 !mask.go

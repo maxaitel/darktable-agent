@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useState, useCallback, useRef } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useState, useCallback, useRef } from 'react'
+import { Images } from 'lucide-react'
 import { toast } from 'sonner'
 import { Header } from '@/components/common'
 import { Button } from '@/components/ui/button'
@@ -16,7 +17,10 @@ import { get, post, library, isBusy, inProgress, message, type Photo, type Sessi
 import { cue } from '@/lib/sounds'
 import Library from './Library'
 import Editor from './Editor'
+import type { Selection } from './Portfolios'
 import UploadDialog, { type UploadRef } from './Upload'
+
+const Portfolios = lazy(() => import('./Portfolios'))
 
 function route() {
   return location.hash.match(/^#photo\/([a-z2-7]+)$/)?.[1]
@@ -29,6 +33,8 @@ export default function App() {
   const [login, setLogin] = useState<Device>()
   const [photos, setPhotos] = useState<Photo[]>()
   const [error, setError] = useState('')
+  const [portfolio, setPortfolio] = useState<{ source?: Selection }>()
+  const addToPortfolio = (source: Selection) => setPortfolio({ source })
   const [uploading, setUploading] = useState(false)
   const imports = useRef<UploadRef>(null)
   const seq = useRef(0)
@@ -167,10 +173,29 @@ export default function App() {
   return (
     <>
       <div hidden={active}>
-        <Header session={session} account={account} />
-        <Library photos={photos} open={open} connected={connected} batching={uploading} />
+        <Header session={session} account={account}>
+          <Button variant="ghost" className="pf-open" onClick={() => setPortfolio({})}>
+            <Images /> Portfolios
+          </Button>
+        </Header>
+        <Library
+          photos={photos}
+          addToPortfolio={addToPortfolio}
+          open={open}
+          connected={connected}
+          batching={uploading}
+        />
       </div>
-      {photo && <Editor key={photo.id} p={photo} session={session} account={account} refresh={refresh} />}
+      {photo && (
+        <Editor
+          addToPortfolio={addToPortfolio}
+          key={photo.id}
+          p={photo}
+          session={session}
+          account={account}
+          refresh={refresh}
+        />
+      )}
       {error && (
         <div className="offline" role="alert">
           {error}
@@ -178,6 +203,11 @@ export default function App() {
             Reconnect
           </Button>
         </div>
+      )}
+      {portfolio && (
+        <Suspense fallback={null}>
+          <Portfolios photos={photos} source={portfolio.source} close={() => setPortfolio(undefined)} />
+        </Suspense>
       )}
       <UploadDialog
         ref={imports}

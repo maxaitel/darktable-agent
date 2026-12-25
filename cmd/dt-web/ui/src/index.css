@@ -1679,3 +1679,19 @@ body {
     background: none;
   }
 }
+@media (max-width: 480px) {
+  .bar:has(.pf-open) {
+    gap: 5px;
+  }
+  .bar-right:has(.pf-open) {
+    gap: 5px;
+  }
+  .pf-open svg {
+    display: none;
+  }
+}
+@media (max-width: 375px) {
+  .bar:has(.pf-open) .brand span {
+    display: none;
+  }
+}

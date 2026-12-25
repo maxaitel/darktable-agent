@@ -22,6 +22,16 @@ Base is darktable’s initial rendering. Saved grades are virtual copies with fu
 
 Use the speaker button or account menu to mute sounds on this device. The interface uses shadcn/ui with Bencho’s tab bar, upload dropzone, image shimmer, thinking loader, agent run, reply versions, fold dropdown and chat input adapted to the real library. Bencho sound cues run in Web Audio after user interaction. Fonts and UI assets are bundled with the application.
 
+### Share a portfolio
+
+Open **Portfolios → New portfolio**. Give it a title and check the URL path before the first save. For example, **Air** suggests `/air`. The path stays fixed so existing links keep working. Select **Add photos** to choose photos in order. The version menu pins a particular grade or Base. Use the arrows to reorder or × to remove a selection. A new grade never replaces an existing selection automatically.
+
+You can also right-click a thumbnail or open **Export → Add to portfolio** from a saved version. Choose a portfolio and save your changes. **Save draft** keeps the page private and enables **Preview**. **Publish** makes the selected full-resolution JPEGs accessible to anyone who visits the URL. Use **Copy link** to share. Hosted links need the Access and tunnel configuration below.
+
+Choose **Update page** to apply changes to a published page. **Unpublish** returns it to a private draft. Removing a photo or unpublishing revokes the corresponding public image links. Previously downloaded copies stay with their recipients. Deleting a portfolio leaves the library intact.
+
+The public index and slideshow use the same full-size, metadata-free JPEG as Export, with lazy loading further down the page. Click a photo for the slideshow. Use the arrow keys or swipe, and press Escape to return to the index. The catalog keeps the manifest and hard links to published images in `web/portfolios`. Back up that directory with the catalog even when excluding the disposable cache.
+
 ### Reopen an editable export
 
 Extract the ZIP into its own folder and keep the files together, for example `photo.CR3`, `photo.CR3.xmp` and, if present, `photo.CR3.dtdata`. The XMP uses the [pinned darktable engine](../README.md#install-and-remove). With that version of `dt` installed, load the sidecar into a new virtual copy.
@@ -68,7 +78,7 @@ This enables live search and a separate [Playwright MCP](https://github.com/micr
 
 ## Run on a personal server
 
-The public hostname leads to [Cloudflare Access for a self-hosted app](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/), then a Cloudflare Tunnel, then the loopback-only Go gateway. Only the gateway is published on the server. The editor, catalog and Codex home stay private. This setup is for your own access only. Use a dedicated checkout and project name. Keep the local editor port closed.
+The public hostname leads to [Cloudflare Access for a self-hosted app](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/), then a Cloudflare Tunnel, then the loopback-only Go gateway. Only the gateway is published on the server. The editor, catalog and Codex home stay private. The library and editor are owner-only. Published portfolios can be shared using the path configuration below. Use a dedicated checkout and project name. Keep the local editor port closed.
 
 - Create a self-hosted Access application for the entire hostname. Choose the email PIN identity provider, enable the binding cookie and HTTP-only cookie, and use one Allow policy containing exactly your email. Keep this rule in place before enabling DNS. Use a 24-hour session or your preferred duration.
 - In the server checkout, create a private `.env` file with mode `0600`. These placeholders illustrate a Linux deployment. Use the audience from that specific Access application and the team domain without a scheme. The first two variables make ordinary `docker compose` commands select the server configuration. Keep this file out of version control.
@@ -93,10 +103,18 @@ docker compose ps
 docker compose exec editor codex login status
 ```
 
-- Before publishing, check that only the gateway has a host mapping, on `127.0.0.1:18787`. A direct request with the public Host and no Access token must return HTTP 403. Route this hostname in your existing tunnel to `http://127.0.0.1:18787`. Enable [Protect with Access](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/origin-parameters/#access-settings) using the same team name and audience. Place the rule before the catch-all and preserve other hostnames. Point a proxied CNAME at the tunnel’s `<tunnel-id>.cfargotunnel.com` target.
+- Before publishing, check that only the gateway has a host mapping, on `127.0.0.1:18787`. A direct request to `/api/photos` with the public Host and no Access token must return HTTP 403. Route this hostname in your existing tunnel to `http://127.0.0.1:18787`. Enable [Protect with Access](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/origin-parameters/#access-settings) using the same team name and audience. Place the rule before the catch-all and preserve other hostnames. Point a proxied CNAME at the tunnel’s `<tunnel-id>.cfargotunnel.com` target.
 - In a signed-out browser the public site must prompt for the owner’s email PIN. Verify the Library opens after sign-in. The account menu signs out of [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/session-management/), which can also end sessions for other apps on the same Access team. This leaves the grading worker signed in.
 
-The gateway [verifies the signed application token](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/) against the team’s public signing keys, issuer, expiry, application audience, subject and single owner email. It requires the public HTTPS origin for writes, forwards only library routes, and removes credentials and cookies before proxying. There is no signup or public Codex login, shell, RPC or direct turn endpoint.
+The gateway [verifies the signed application token](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/) against the team’s public signing keys, issuer, expiry, application audience, subject and single owner email. It requires the public HTTPS origin for writes, restricts private routes to the owner, and removes credentials and cookies before proxying. There is no signup or public Codex login, shell, RPC or direct turn endpoint.
+
+### Enable public portfolios on the editor hostname
+
+First deploy both the gateway and the editor with hostname-wide protection intact. Verify the gateway rejects anonymous requests to `/app`, `/api/session`, `/api/photos` and `/api/portfolios`. Keep the private port and volumes inaccessible. If you only need private galleries, leave hostname-wide Access in place.
+
+For public sharing, configure the same self-hosted Access application to protect [specific paths](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/) on the host. Use `/app`, `/api`, `/assets` and `/aperture.svg` with the same owner policy and audience, and a session cookie scoped to the hostname. Keep tunnel JWT validation on those paths. Route the root, single-segment gallery paths and their `/{slug}/images/{key}.jpg` paths to the same gateway without a tunnel login challenge. Put private paths first. Preserve unrelated hostnames and the fallback rule.
+
+The root redirects to `/app` for sign-in. Public GET and HEAD requests can only resolve a published manifest or one of its JPEGs. Missing pages and unpublished drafts return 404. Check those routes and the private sign-in boundary from a signed-out browser before sharing. To roll back, restore hostname-wide Access and tunnel validation first.
 
 ### Worker and storage
 
@@ -143,6 +161,9 @@ All paths in the table start at `/api`. Success responses use JSON unless indica
 
 | Method and path | Input or result |
 | --- | --- |
+| `GET /portfolios` | Owner's portfolio list, including drafts and pinned grade numbers. |
+| `POST /portfolios` | Send `action` (`save`, `unpublish` or `delete`), `slug` and the saved `revision` when updating. Save accepts `title`, `published` and ordered `items` with `photoId` and `grade`. |
+| `GET /portfolios/{slug}/preview` | Owner-only preview of a saved portfolio. |
 | `GET /session` | In server mode, the verified owner email and `hosted: true`. Local mode returns Codex account status. |
 | `POST /imports` | Send `{name, size, prompt}` with size in bytes. Returns `{id, chunkSize}`. |
 | `POST /imports/{id}?offset=…` | Send raw bytes in parts up to 8 MiB. Response gives the next `offset`. Retry an uncertain response at the same offset. Only `accepted: true` confirms the photo and job are durable. Incomplete staging directories expire after 24 hours. |

@@ -8,8 +8,8 @@ import sys
 import re
 CONTEXT = re.compile(
     r"(?:go[.](?:mod|sum)|(?:THIRD-PARTY|UI-NOTICES)[.]md|"
-    r"(?:cmd/dt-(?:gate|web)/)?[a-z_]+[.]go|"
-    r"cmd/dt-web/static/(?:client[.]js|aperture[.]svg)|"
+    r"(?:cmd/dt-(?:gate|web)/|internal/portfolio/)?[a-z_]+[.]go|"
+    r"cmd/dt-web/static/(?:client[.]js|aperture[.]svg|portfolio[.]html)|"
     r"cmd/dt-web/ui/(?:components[.]json|index[.]html|package[.]json|pnpm-lock[.]yaml|tsconfig[.]json|vite[.]config[.]ts|notices[.]mjs|"
     r"src/(?:[a-z]+/)*[a-zA-Z0-9_-]+[.](?:ts|tsx|css))|"
     r"engine/(?:LICENSE|(?:mask-trace|editing)[.]patch|agent/[a-z0-9_]+[.]inc)|"

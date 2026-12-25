@@ -1,6 +1,6 @@
 // The internet-facing process has no access to the photo catalog, shell, or
-// Codex home. It accepts a single signed Cloudflare Access identity and proxies
-// the library operations only. The editor listens on the Compose network.
+// Codex home. Only published galleries are public. A single signed Cloudflare
+// Access identity can use the library on the private Compose network.
 package main
 
 import (
@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"dt/internal/portfolio"
 	"github.com/coreos/go-oidc/v3/oidc"
 )
 
@@ -23,6 +24,7 @@ type gate struct {
 	host, owner string
 	verifier    *oidc.IDTokenVerifier
 	library     http.Handler
+	public      http.Handler
 }
 
 func newGate(host, owner, team, audience string, keys oidc.KeySet, editor *url.URL) (*gate, error) {
@@ -39,6 +41,9 @@ func newGate(host, owner, team, audience string, keys oidc.KeySet, editor *url.U
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(p *httputil.ProxyRequest) {
 			p.SetURL(editor)
+			if p.In.URL.Path == "/app" {
+				p.Out.URL.Path = "/"
+			}
 			p.Out.Host = "localhost"
 			p.Out.Header = make(http.Header)
 			// Access tokens, cookies and user-supplied forwarding headers
@@ -58,7 +63,8 @@ func newGate(host, owner, team, audience string, keys oidc.KeySet, editor *url.U
 	}
 	allowed := http.NewServeMux()
 	for _, path := range []string{
-		"GET /{$}", "GET /assets/{filename}", "GET /aperture.svg",
+		"GET /{$}", "GET /app", "GET /assets/{filename}", "GET /aperture.svg",
+		"GET /api/portfolios", "POST /api/portfolios", "GET /api/portfolios/{slug}/preview",
 		"GET /api/photos", "GET /api/photos/{id}",
 		"GET /api/photos/{id}/preview", "GET /api/photos/{id}/run",
 		"GET /api/photos/{id}/events", "GET /api/photos/{id}/export.jpg", "GET /api/photos/{id}/export.zip",
@@ -68,7 +74,7 @@ func newGate(host, owner, team, audience string, keys oidc.KeySet, editor *url.U
 	} {
 		allowed.Handle(path, proxy)
 	}
-	return &gate{host: host, owner: owner, verifier: verifier, library: allowed}, nil
+	return &gate{host: host, owner: owner, verifier: verifier, library: allowed, public: proxy}, nil
 }
 
 func (g *gate) authorize(r *http.Request) bool {
@@ -92,13 +98,25 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("ok\n"))
 		return
 	}
-	// Calls that change state require the exact HTTPS origin, even for the
-	// owner. Reject escaped paths before either HTTP router normalizes them.
+	if r.Host != g.host || r.URL.RawPath != "" || strings.ContainsAny(r.URL.Path, "\\%") {
+		http.Error(w, "Access denied", http.StatusForbidden)
+		return
+	}
+	if _, _, public := portfolio.Match(r); public {
+		g.public.ServeHTTP(w, r)
+		return
+	}
+	// Access can protect /app and the private prefixes while leaving the
+	// public slugs on this host. Keep existing root links and hash routes.
+	if r.URL.Path == "/" && (r.Method == "GET" || r.Method == "HEAD") && r.Header.Get("Cf-Access-Jwt-Assertion") == "" {
+		http.Redirect(w, r, "/app", http.StatusFound)
+		return
+	}
+	// Calls that change state require the exact HTTPS origin, even for the owner.
 	origin := r.Header.Get("Origin")
 	same := origin == "https://"+g.host
-	if r.Host != g.host || r.URL.RawPath != "" || strings.ContainsAny(r.URL.Path, "\\%") ||
-		(origin != "" && !same) || (r.Method != "GET" && r.Method != "HEAD" && !same) ||
-		(r.Header.Get("Sec-Fetch-Site") == "cross-site" && r.URL.Path != "/") || !g.authorize(r) {
+	if (origin != "" && !same) || (r.Method != "GET" && r.Method != "HEAD" && !same) ||
+		(r.Header.Get("Sec-Fetch-Site") == "cross-site" && r.URL.Path != "/" && r.URL.Path != "/app") || !g.authorize(r) {
 		http.Error(w, "Access denied", http.StatusForbidden)
 		return
 	}
